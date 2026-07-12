@@ -322,6 +322,10 @@ public enum FeatureFlag: String, CaseIterable {
     /// A new "Troubleshooting" screen for detecting orphaned episodes and more.
     case troubleshooting
 
+    /// Periodically reconcile the files in the download folders against the episode database,
+    /// renaming files whose expected name has drifted and deleting files no episode references anymore
+    case reconcileDownloadedFiles
+
     public var enabled: Bool {
         if let overriddenValue = FeatureFlagOverrideStore().overriddenValue(for: self) {
             return overriddenValue
@@ -543,6 +547,8 @@ public enum FeatureFlag: String, CaseIterable {
         case .hls:
             BuildEnvironment.current == .debug
         case .troubleshooting:
+            true
+        case .reconcileDownloadedFiles:
             true
         }
     }

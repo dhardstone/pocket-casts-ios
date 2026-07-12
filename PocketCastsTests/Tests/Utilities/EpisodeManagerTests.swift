@@ -206,6 +206,160 @@ final class EpisodeManagerTests: DBTestCase {
       XCTAssertTrue(FileManager.default.fileExists(atPath: recentFilePath), "Recent file should be kept")
     }
 
+    // MARK: - reconcileDownloadedFiles Tests
+
+    private func makeDownloadedEpisode(contentType: String, status: DownloadStatus = .downloaded) -> Episode {
+        let episode = Episode()
+        episode.uuid = UUID().uuidString
+        episode.podcastUuid = podcast.uuid
+        episode.podcast_id = podcast.id
+        episode.contentType = contentType
+        episode.episodeStatus = status.rawValue
+        dataManager.save(episode: episode)
+        return episode
+    }
+
+    private func createFile(atPath path: String, ageInHours: Double = 2) throws {
+        FileManager.default.createFile(atPath: path, contents: Data("test".utf8))
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-ageInHours.hours)], ofItemAtPath: path)
+    }
+
+    func testReconcileRemovesFileWithNoMatchingEpisode() throws {
+        let orphanPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(UUID().uuidString).mp3")
+        try createFile(atPath: orphanPath)
+
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanPath), "A file no episode references should be removed")
+    }
+
+    func testReconcileLeavesRecentFilesAlone() throws {
+        let recentOrphanPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(UUID().uuidString).mp3")
+        try createFile(atPath: recentOrphanPath, ageInHours: 0)
+        defer { try? FileManager.default.removeItem(atPath: recentOrphanPath) }
+
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentOrphanPath), "Recently written files should not be touched, they could be part of an in-flight download")
+    }
+
+    func testReconcileHealsFileWhoseExpectedNameDrifted() throws {
+        // Given: an episode downloaded as an mp3, whose content type later changed to video/mp4
+        // (eg. the server started reporting a different Content-Type and MetadataTask updated the episode)
+        let testEpisode = makeDownloadedEpisode(contentType: "video/mp4")
+        let oldPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp3")
+        let expectedPath = downloadManager.pathForEpisode(testEpisode)
+        try createFile(atPath: oldPath)
+        defer { try? FileManager.default.removeItem(atPath: expectedPath) }
+
+        XCTAssertFalse(testEpisode.downloaded(pathFinder: downloadManager), "Sanity check: the app can't see the file under its old name")
+
+        // When
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        // Then: the file should be renamed back to the path the app derives, making it visible again
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldPath), "The drifted file should be renamed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath), "The file should now live at the expected path")
+        XCTAssertTrue(testEpisode.downloaded(pathFinder: downloadManager), "The episode should be seen as downloaded again")
+    }
+
+    func testReconcileRemovesStaleCopyWhenCurrentDownloadExists() throws {
+        // Given: a downloaded episode with a healthy file, plus a stale copy under an old extension
+        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3")
+        let expectedPath = downloadManager.pathForEpisode(testEpisode)
+        let stalePath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp4")
+        try createFile(atPath: expectedPath)
+        try createFile(atPath: stalePath)
+        defer { try? FileManager.default.removeItem(atPath: expectedPath) }
+
+        // When
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        // Then
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath), "The healthy file should be kept")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePath), "The stale copy should be removed")
+    }
+
+    func testReconcileRemovesFileLeftBehindByFailedDownload() throws {
+        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3", status: .downloadFailed)
+        let filePath = downloadManager.pathForEpisode(testEpisode)
+        try createFile(atPath: filePath)
+
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: filePath), "A file for an episode the database says isn't downloaded is invisible to the app and should be removed")
+    }
+
+    func testReconcileLeavesUserEpisodeFilesAlone() throws {
+        // User files are imported keeping the extension of the original file, so their names can't be
+        // validated against fileExtension()
+        let userEpisode = UserEpisode()
+        userEpisode.uuid = UUID().uuidString
+        userEpisode.episodeStatus = DownloadStatus.downloaded.rawValue
+        userEpisode.fileType = "audio/mp3"
+        userEpisode.addedDate = Date()
+        dataManager.save(episode: userEpisode)
+
+        let filePath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(userEpisode.uuid).wav")
+        try createFile(atPath: filePath)
+        defer { try? FileManager.default.removeItem(atPath: filePath) }
+
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: filePath), "User episode files should never be touched")
+    }
+
+    func testReconcileSkipsEpisodesWithInFlightDownloads() throws {
+        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3", status: .downloading)
+        testEpisode.downloadTaskId = testEpisode.uuid
+        dataManager.save(episode: testEpisode)
+
+        let filePath = downloadManager.pathForEpisode(testEpisode)
+        try createFile(atPath: filePath)
+        defer { try? FileManager.default.removeItem(atPath: filePath) }
+
+        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: filePath), "Episodes with in-flight downloads should not be touched")
+    }
+
+    func testCleanUpStaleSystemDownloadFilesRemovesOldPartials() throws {
+        let folder = NSTemporaryDirectory() + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+
+        let stalePartial = (folder as NSString).appendingPathComponent("CFNetworkDownload_abc123.tmp")
+        let activePartial = (folder as NSString).appendingPathComponent("CFNetworkDownload_def456.tmp")
+        let unrelatedFile = (folder as NSString).appendingPathComponent("something_else.tmp")
+        FileManager.default.createFile(atPath: stalePartial, contents: Data("stale".utf8))
+        FileManager.default.createFile(atPath: activePartial, contents: Data("active".utf8))
+        FileManager.default.createFile(atPath: unrelatedFile, contents: Data("other".utf8))
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: stalePartial)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: unrelatedFile)
+
+        EpisodeManager.cleanUpStaleSystemDownloadFiles(extraFolders: [folder])
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePartial), "Week-old URLSession partials should be removed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: activePartial), "Recent partials could still be downloading and should be kept")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedFile), "Files that aren't URLSession partials should be left alone")
+    }
+
+    func testDeleteDownloadedFilesRemovesDriftedVariants() throws {
+        // Given: a downloaded episode whose file exists under both its current and an older extension
+        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3")
+        let currentPath = downloadManager.pathForEpisode(testEpisode)
+        let driftedPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp4")
+        try createFile(atPath: currentPath)
+        try createFile(atPath: driftedPath)
+
+        // When: the user deletes the download
+        EpisodeManager.deleteDownloadedFiles(episode: testEpisode)
+
+        // Then: both copies should be gone
+        XCTAssertFalse(FileManager.default.fileExists(atPath: currentPath), "The current file should be removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: driftedPath), "The drifted copy should be removed too")
+    }
+
     // MARK: - HLS streaming
 
     override func tearDown() {

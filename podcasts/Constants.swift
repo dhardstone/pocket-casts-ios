@@ -132,6 +132,7 @@ struct Constants {
         static let cleanupUnplayed = "CleanupUnplayed"
         static let cleanupInProgress = "CleanupInProgress"
         static let cleanupPlayed = "CleanupPlayed"
+        static let lastDownloadFilesReconcileDate = "SJLastDownloadFilesReconcileDate"
 
         static let upNextLastModified = "SJUpNextLastModified"
         static let cleanupStarred = "CleanupStarred"

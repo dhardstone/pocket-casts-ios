@@ -128,6 +128,12 @@ extension DownloadManager: URLSessionDelegate, URLSessionDownloadDelegate {
 
         downloadAttempts.removeValue(forKey: downloadTask.taskIdentifier)
 
+        // a failed download always restarts from scratch (see resumeDownload), so clear out any resume/partial
+        // file we were keeping for this episode rather than leaving it behind until the next retry
+        if FeatureFlag.reconcileDownloadedFiles.enabled {
+            StorageManager.removeItem(at: URL(fileURLWithPath: tempPathForEpisode(episode)))
+        }
+
         dataManager.saveEpisode(downloadStatus: .downloadFailed, downloadError: error.localizedDescription, downloadTaskId: nil, episode: episode)
 
         NotificationCenter.postOnMainThread(notification: Constants.Notifications.episodeDownloadStatusChanged, object: episode.uuid)

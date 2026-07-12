@@ -171,6 +171,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         PlaybackManager.shared.updateIdleTimer()
+
+        // reconcile the download folders with the episode database so files the database no longer references
+        // don't accumulate on disk forever (runs at most once a day, on a background queue)
+        EpisodeManager.reconcileDownloadedFilesIfNeeded()
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {

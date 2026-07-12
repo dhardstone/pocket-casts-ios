@@ -1,5 +1,6 @@
 8.17
 -----
+- Fix downloaded files becoming invisible to the app's storage accounting and cleanup when an episode's reported content type changes, and automatically reconcile the download folders against the episode database to reclaim orphaned files
 - Add support for Flightcast JSON transcripts [#4706](https://github.com/Automattic/pocket-casts-ios/pull/4706)
 - Fix player opening on Bookmarks tab in RTL languages [#4696](https://github.com/Automattic/pocket-casts-ios/pull/4696)
 - Fix the Discover search screen background color and colors in filters on some themes [#4719](https://github.com/Automattic/pocket-casts-ios/pull/4719)
