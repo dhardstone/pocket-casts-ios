@@ -18,8 +18,10 @@ class ThemeableCell: UITableViewCell, ReusableTableCell {
     override func awakeFromNib() {
         super.awakeFromNib()
 
-        NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
-        updateColor()
+        MainActor.assumeIsolated {
+            NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
+            updateColor()
+        }
     }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -71,5 +73,18 @@ class ThemeableCell: UITableViewCell, ReusableTableCell {
         contentView.backgroundColor = color
         backgroundColor = color
         accessoryView?.backgroundColor = color
+    }
+}
+
+class ThemeableCellWithoutSelection: ThemeableCell {
+    override func setSelected(_ selected: Bool, animated: Bool) {}
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {}
+}
+
+extension UITableViewCell {
+    func updateAccessoryLayoutMargins() {
+        insetsLayoutMarginsFromSafeArea = false
+        preservesSuperviewLayoutMargins = false
+        layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: safeAreaInsets.right > 0 ? safeAreaInsets.right + 20 : 0)
     }
 }

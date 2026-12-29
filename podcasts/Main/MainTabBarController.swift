@@ -7,7 +7,7 @@ import Kingfisher
 import PocketCastsUtils
 import SwiftUI
 
-class MainTabBarController: UITabBarController, NavigationProtocol {
+class MainTabBarController: UITabBarController, @MainActor NavigationProtocol {
 
     enum Tab: Int { case podcasts, filter, discover, profile, upNext }
 
@@ -17,13 +17,24 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     lazy var endOfYear = EndOfYear()
 
-    private lazy var profileTabBarItem = UITabBarItem(title: L10n.profile, image: UIImage(named: "profile_tab"), tag: pcTabs.firstIndex(of: .profile) ?? -1)
+    /// Styles its badge as a plain red dot on the item itself, since Liquid Glass ignores the tab bar
+    /// appearance that does it for the older tab bar.
+    private lazy var profileTabBarItem: UITabBarItem = {
+        let item = UITabBarItem(title: L10n.profile, image: UIImage(named: "profile_tab"), tag: pcTabs.firstIndex(of: .profile) ?? -1)
+        item.badgeColor = .clear
+        item.setBadgeTextAttributes([.foregroundColor: UIColor.systemRed], for: .normal)
+        item.setBadgeTextAttributes([.foregroundColor: UIColor.systemRed], for: .selected)
+        return item
+    }()
 
     private lazy var upNextTabBarItem = UITabBarItem(title: L10n.upNext, image: UIImage(named: "upnext_tab"), tag: pcTabs.firstIndex(of: .upNext) ?? -1)
 
     /// The last Up Next count rendered into the tab, used to pulse the tab only
     /// when the queue actually changes (not on every refresh notification).
     private var previousUpNextCount: Int?
+
+    /// Keeps the account-creation modal off the same launch that just showed initial onboarding.
+    private var didPresentInitialOnboardingThisLaunch = false
 
     /// `true` while the Up Next "pulse" spring is in flight, so a burst of
     /// rapid adds doesn't stack overlapping transforms on the target (the tab
@@ -50,7 +61,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         // Copy data from the previous corrupted database (if possible)
         alert = ShiftyLoadingAlert(title: "Corrupted database. Recovering...")
         alert?.showAlert(self, hasProgress: false, completion: nil)
-        DataManager.sharedManager.copyAllData()
+        DataManager.shared.copyAllData()
 
         alert?.hideAlert(true, completion: {
             // Start the full sync
@@ -61,39 +72,23 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         })
     }
 
-    private let errorBanner: UIView = {
-        let view = UIView()
-        view.backgroundColor = LiquidGlass.isEnabled ? UIColor.clear : ThemeColor.primaryUi03()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.isHidden = true
-        view.alpha = 0
-        return view
-    }()
+    private var miniPlayerBottomConstraint: NSLayoutConstraint?
+    private var isMiniPlayerAnchoredToTabBar = false
 
-    private var errorBottomSpacing: NSLayoutConstraint?
+    private var isShowingErrorToast = false
     private var dismissErrorWorkItem: DispatchWorkItem?
 
-    private let errorLabel: UILabel = {
-        let label = UILabel()
-        label.textColor = AppTheme.mainTextColor()
-        label.font = .font(ofSize: 14, weight: .medium, scalingWith: .largeTitle)
-        label.textAlignment = .center
-        label.numberOfLines = 1
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.adjustsFontForContentSizeCategory = false
-        label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.5
-        return label
-    }()
-
     // MARK: - State
-
-    private let errorBannerHeight: CGFloat = LiquidGlass.isEnabled ? 60 : 48
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        fixTarBarTraitCollectionOnIpadForiOS18()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self]) { (controller: MainTabBarController, _) in
+            if let scene = controller.view.window?.windowScene {
+                Theme.systemIsDark = (scene.traitCollection.userInterfaceStyle == .dark)
+            }
+            controller.fireSystemThemeMayHaveChanged()
+        }
 
         pcTabs = [.podcasts, .filter, .discover, .upNext, .profile]
 
@@ -105,7 +100,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         let filtersViewController = PlaylistsViewController()
         filtersViewController.tabBarItem = UITabBarItem(title: L10n.playlists, image: UIImage(named: "playlists_tab"), tag: pcTabs.firstIndex(of: .filter)!)
 
-        let discoverViewController = DiscoverCollectionViewController(coordinator: DiscoverCoordinator())
+        let discoverViewController = DiscoverCollectionViewController()
 
         discoverViewController.tabBarItem = UITabBarItem(title: L10n.discover, image: UIImage(named: "discover_tab"), tag: pcTabs.firstIndex(of: .discover)!)
 
@@ -124,7 +119,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         // Track the initial tab opened event
         trackTabOpened(pcTabs[selectedIndex], isInitial: true)
 
-        NavigationManager.sharedManager.mainViewControllerDidLoad(controller: self)
+        NavigationManager.shared.mainViewControllerDidLoad(controller: self)
         setupMiniPlayer()
         updateTabBarColor()
         setupKeyboardShortcuts()
@@ -146,10 +141,12 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         NotificationCenter.default.addObserver(self, selector: #selector(animateEpisodeAddedToUpNext(_:)), name: Constants.Notifications.upNextEpisodeAdded, object: nil)
         refreshUpNextTabBadge()
 
+        observeWhatsNewFeed()
+
         observersForEndOfYearStats()
+        observersForPlayback2026()
         addBookmarkCreatedToastHandler()
         if FeatureFlag.displayErrorsOnPlayer.enabled {
-            setupErrorBanner()
             setupErrorObservers()
         }
     }
@@ -163,50 +160,21 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
         registerSceneAppearanceObserverIfNeeded()
         fireSystemThemeMayHaveChanged()
-        checkSubscriptionStatusChanged()
-        checkPromotionFinishedAcknowledged()
-        checkWhatsNewAcknowledged()
-
-        // Show any app launch announcements/prompts only once
-        if !viewDidAppearBefore {
-            showWhatsNewIfNeeded()
-            showEndOfYearPromptIfNeeded()
-
-            viewDidAppearBefore = true
-        }
 
         // if this key was never set lets default to Discovery or Podcast depending of podcasts followed
         if UserDefaults.standard.object(forKey: Constants.UserDefaults.lastTabOpened) == nil {
-            selectedIndex = DataManager.sharedManager.podcastCount() > 0 ? Tab.podcasts.rawValue: Tab.discover.rawValue
+            selectedIndex = DataManager.shared.podcastCount() > 0 ? Tab.podcasts.rawValue: Tab.discover.rawValue
         }
 
-        showInitialOnboardingIfNeeded()
-
-        updateDatabaseIndexes()
         optimizeDatabaseIfNeeded()
 
-        if DataManager.loginAgain {
-            loginAgain()
-        }
-    }
+        let isFirstAppearance = !viewDidAppearBefore
+        viewDidAppearBefore = true
 
-    /// Update database indexes and delete unused columns
-    /// This is outside of migrations and done just once
-    /// because for larger databases it's very time consuming
-    private func updateDatabaseIndexes() {
-        guard !Settings.upgradedIndexes else {
-            return
-        }
-
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            guard let self else { return }
-
-            if DataManager.sharedManager.podcastCount() > 100 {
-                self.presentLoader()
-            }
-            DataManager.sharedManager.cleanUp()
-            self.dismissLoader()
-            Settings.upgradedIndexes = true
+        // This can run inside the deferred-commit flush of a modal dismissal, where
+        // presenting or dismissing runs into the transition that is still tearing down.
+        DispatchQueue.main.async { [weak self] in
+            self?.showLaunchPromptsIfNeeded(isFirstAppearance: isFirstAppearance)
         }
     }
 
@@ -221,86 +189,93 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         Settings.lastAppVersionThatRunVacuum = appVersion
         DispatchQueue.global(qos: .background).async { [weak self] in
             guard let self else { return }
-            if DataManager.sharedManager.podcastCount() > 100 {
+            if DataManager.shared.podcastCount() > 100 {
                 presentLoader()
             }
-            DataManager.sharedManager.vacuumDatabase()
+            DataManager.shared.vacuumDatabase()
             dismissLoader()
         }
     }
 
     private func showInitialOnboardingIfNeeded() {
-        // Show if the user is not logged in and has never seen the prompt before
-        if SyncManager.isUserLoggedIn() || (Settings.shouldShowInitialOnboardingFlow == false && Settings.hasSeenInitialOnboardingBefore == true) {
+        if SyncManager.isUserLoggedIn() {
             return
         }
 
-        if FeatureFlag.encourageAccountCreation.enabled,
-           !Settings.hasShownInformationalViewModal,
-           Settings.hasSeenInitialOnboardingBefore,
-           (UIApplication.shared.delegate as? AppDelegate)?.appInstallState == .updated {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.onboardingFlow, data: ["flow": OnboardingFlow.Flow.encourageAccountCreation])
-        } else {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.onboardingFlow, data: ["flow": OnboardingFlow.Flow.initialOnboarding])
+        // Recurring account-creation modal targets logged-out users who completed initial onboarding:
+        // first eligible launch, then every 60 days.
+        let hasCompletedInitialOnboarding = Settings.shouldShowInitialOnboardingFlow == false && Settings.hasSeenInitialOnboardingBefore == true
+        if hasCompletedInitialOnboarding {
+            // Don't chain into the modal on the same launch we showed onboarding — it'd re-trigger
+            // here since `shouldShowInitialOnboardingFlow` flips false immediately. Shows next launch.
+            guard !didPresentInitialOnboardingThisLaunch else { return }
+
+            // Don't dismiss a presented modal (e.g. What's New) to show EAC — that would burn its
+            // announcement. Skips EAC for this launch; the next launch retries.
+            guard presentedViewController == nil else { return }
+
+            if Settings.shouldShowEncourageAccountCreationModal() {
+                NavigationManager.shared.navigateTo(.onboardingFlow(flow: .encourageAccountCreation))
+            }
+            return
         }
+
+        didPresentInitialOnboardingThisLaunch = true
+        NavigationManager.shared.navigateTo(.onboardingFlow(flow: .initialOnboarding))
 
         // Set the flag so the user won't see the on launch flow again
         Settings.shouldShowInitialOnboardingFlow = false
     }
 
-    private func fixTarBarTraitCollectionOnIpadForiOS18() {
-        if #available(iOS 18.0, *),
-           UIDevice.current.userInterfaceIdiom == .pad {
-            traitOverrides.horizontalSizeClass = .compact
-            if let rootHorizontalSizeClass = view.window?.traitCollection.horizontalSizeClass {
-                tabBar.traitOverrides.horizontalSizeClass = rootHorizontalSizeClass
-                if let viewControllers {
-                    for vc in viewControllers {
-                        vc.traitOverrides.horizontalSizeClass = rootHorizontalSizeClass
-                    }
-                }
-            }
-        }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if let scene = view.window?.windowScene {
-            Theme.systemIsDark = (scene.traitCollection.userInterfaceStyle == .dark)
-        }
-        fixTarBarTraitCollectionOnIpadForiOS18()
-        fireSystemThemeMayHaveChanged()
-    }
-
     @objc func themeDidChange() {
         updateTabBarColor()
-        updateErrorColor()
         setNeedsStatusBarAppearanceUpdate()
         refreshUpNextTabBadge()
     }
 
     private func setupMiniPlayer() {
         let miniPlayer = MiniPlayerViewController(nibName: "MiniPlayerViewController", bundle: nil)
-        NavigationManager.sharedManager.miniPlayer = miniPlayer
+        NavigationManager.shared.miniPlayer = miniPlayer
 
         if LiquidGlass.isEnabled, #available(iOS 26.0, *) {
-            addChild(miniPlayer)
-            miniPlayer.didMove(toParent: self)
+            miniPlayer.hostTabBarController = self
             // Load the view so XIB outlets and observers are wired up before
             // it's installed as a tab accessory contentView.
             miniPlayer.loadViewIfNeeded()
         } else {
             miniPlayer.view.translatesAutoresizingMaskIntoConstraints = false
-            view.insertSubview(miniPlayer.view, belowSubview: tabBar)
+            if tabBar.superview === view {
+                view.insertSubview(miniPlayer.view, belowSubview: tabBar)
+            } else {
+                view.addSubview(miniPlayer.view)
+            }
 
             NSLayoutConstraint.activate([
                 miniPlayer.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                miniPlayer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                miniPlayer.view.bottomAnchor.constraint(equalTo: tabBar.topAnchor)
+                miniPlayer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor)
             ])
+            anchorMiniPlayerToBottom()
 
             miniPlayer.changeHeightTo(miniPlayer.desiredHeight())
         }
+    }
+
+    /// On iOS 18 the tab bar floats at the top on regular width and isn't part of this view's
+    /// hierarchy, so the mini player sits on the bottom safe area instead of on top of the tab bar.
+    private func anchorMiniPlayerToBottom() {
+        guard let miniPlayerView = NavigationManager.shared.miniPlayer?.view, miniPlayerView.superview === view else { return }
+        let anchorsToTabBar = tabBar.isDescendant(of: view)
+        guard miniPlayerBottomConstraint == nil || anchorsToTabBar != isMiniPlayerAnchoredToTabBar else { return }
+        miniPlayerBottomConstraint?.isActive = false
+        let bottomAnchor = anchorsToTabBar ? tabBar.topAnchor : view.safeAreaLayoutGuide.bottomAnchor
+        miniPlayerBottomConstraint = miniPlayerView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        miniPlayerBottomConstraint?.isActive = true
+        isMiniPlayerAnchoredToTabBar = anchorsToTabBar
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        anchorMiniPlayerToBottom()
     }
 
     // MARK: - UITabBarDelegate
@@ -309,13 +284,17 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         let tabIndex = item.tag
         if tabIndex == selectedIndex, let navController = selectedViewController as? UINavigationController, navController.visibleViewController == navController.viewControllers.first {
             // the user has tapped on a tab they are already at the root of, so trigger an action so we can handle this
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.tappedOnSelectedTab, object: tabIndex)
+            NotificationCenter.default.post(name: Constants.Notifications.tappedOnSelectedTab, object: tabIndex)
         }
 
         if tabIndex != selectedIndex {
             let tab = pcTabs[tabIndex]
             trackTabOpened(tab)
             AnalyticsHelper.tabSelected(tab: tab)
+        }
+
+        if item === profileTabBarItem, FeatureFlag.whatsNewFeed.enabled {
+            WhatsNewManager.shared.markFeedAsSeen()
         }
 
         UserDefaults.standard.set(tabIndex, forKey: Constants.UserDefaults.lastTabOpened)
@@ -361,7 +340,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         podcastListController.showSuggestedFolders()
     }
 
-    func navigateToPodcast(_ podcast: Podcast) {
+    func navigateToPodcast(_ podcast: Podcast, source: PodcastScreenSource) {
         appDelegate()?.miniPlayer()?.closeUpNextAndFullPlayer(completion: { [weak self] in
 
             guard let strongSelf = self else { return }
@@ -376,12 +355,13 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
                 }
 
                 let podcastController = PodcastViewController(podcast: podcast)
+                podcastController.screenSource = source
                 navController.pushViewController(podcastController, animated: true)
             }
         })
     }
 
-    func navigateToPodcastInfo(_ podcastInfo: PodcastInfo) {
+    func navigateToPodcastInfo(_ podcastInfo: PodcastInfo, source: PodcastScreenSource) {
         appDelegate()?.miniPlayer()?.closeUpNextAndFullPlayer(completion: { [weak self] in
             guard let navController = self?.selectedViewController as? UINavigationController else {
                 return
@@ -389,13 +369,15 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
             navController.popToRootViewController(animated: false)
             let podcastController = PodcastViewController(podcastInfo: podcastInfo, existingImage: nil)
+            podcastController.screenSource = source
             navController.pushViewController(podcastController, animated: true)
         })
     }
 
-    func navigateTo(podcast searchResult: PodcastFolderSearchResult) {
+    func navigateTo(podcast searchResult: PodcastFolderSearchResult, source: PodcastScreenSource) {
         if let navController = selectedViewController as? UINavigationController {
             let podcastController = PodcastViewController(podcastInfo: PodcastInfo(from: searchResult), existingImage: nil)
+            podcastController.screenSource = source
             navController.pushViewController(podcastController, animated: true)
         }
     }
@@ -453,21 +435,40 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         }
     }
 
+    func navigateToDiscoverNetworks(_ animated: Bool) {
+        switchToTab(.discover)
+        if let index = pcTabs.firstIndex(of: .discover),
+           let navController = viewControllers?[safe: index] as? UINavigationController {
+            navController.popToRootViewController(animated: false)
+            if let discoverController = navController.topViewController as? DiscoverCollectionViewController {
+                discoverController.navigateToNetworks()
+            }
+        }
+    }
+
     func navigateToUpNext(_ animated: Bool) {
         switchToTab(.upNext)
     }
 
     func navigateToProfile(row: ProfileViewController.TableRow? = nil, animated: Bool) {
-        switchToTab(.profile)
-        guard let navController = selectedViewController as? UINavigationController else {
-            return
+        navigateToProfile(row: row, source: nil, animated: animated)
+    }
+
+    func navigateToProfile(row: ProfileViewController.TableRow?, source: String?, animated: Bool) {
+        guard let miniPlayer = NavigationManager.shared.miniPlayer, miniPlayer.playerOpenState != .animating else { return }
+
+        miniPlayer.closeFullScreenPlayer { [weak self] in
+            guard let self, switchToTab(.profile),
+                  let navController = selectedViewController as? UINavigationController else {
+                return
+            }
+            navController.popToRootViewController(animated: animated && row == nil)
+            guard let profileViewController = navController.topViewController as? ProfileViewController,
+                let row else {
+                return
+            }
+            profileViewController.navigateToRow(row, source: source)
         }
-        navController.popToRootViewController(animated: animated)
-        guard let profileViewController = navController.topViewController as? ProfileViewController,
-            let row else {
-            return
-        }
-        profileViewController.navigateToRow(row)
     }
 
     func navigateToFilter(_ filter: EpisodeFilter?, animated: Bool) {
@@ -485,12 +486,14 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         filtersViewController.showFilter(filter)
     }
 
-    func navigateToEditFilter(_ filter: EpisodeFilter) {
-        switchToTab(.filter)
-    }
-
     func navigateToAddFilter() {
-        switchToTab(.filter)
+        guard switchToTab(.filter),
+              let navController = selectedViewController as? UINavigationController else {
+            return
+        }
+        navController.popToRootViewController(animated: false)
+
+        (navController.topViewController as? PlaylistsViewController)?.presentFilterPreview()
     }
 
     func presentManualPlaylistsChooser(for episode: Episode, rootViewController: UIViewController?, source: String) {
@@ -545,7 +548,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         // If we're already presenting a view, then present from that view if possible
         let presentingController = presentedViewController ?? view.window?.rootViewController
 
-        let controller = OnboardingFlow.shared.begin(flow: flow, source: source, context: context)
+        let controller = OnboardingFlow.shared.begin(flow: flow, source: source, context: context, traitCollection: traitCollection)
         presentingController?.present(controller, animated: true, completion: nil)
     }
 
@@ -612,7 +615,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
             navController.dismiss(animated: false)
         }
 
-        navController.popViewController(animated: false)
+        navController.popToRootViewController(animated: false)
         let settingViewController = SettingsViewController()
         navController.pushViewController(settingViewController, animated: row == nil)
 
@@ -637,14 +640,6 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         }
     }
 
-    func showProfilePage() {
-        switchToTab(.profile)
-
-        if let navController = selectedViewController as? UINavigationController {
-            navController.popToRootViewController(animated: false)
-        }
-    }
-
     func showRedeemGuestPass(url: URL) {
         switchToTab(.profile)
 
@@ -659,7 +654,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
     }
 
     func showHeadphoneSettings() {
-        let state = NavigationManager.sharedManager.miniPlayer?.playerOpenState
+        let state = NavigationManager.shared.miniPlayer?.playerOpenState
 
         // Dismiss any presented views if the player is not already open/dismissing since it will dismiss itself
         if state != .open, state != .animating {
@@ -675,7 +670,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
     }
 
     func showGeneralSettings(row: GeneralSettingsViewController.TableRow?) {
-        let state = NavigationManager.sharedManager.miniPlayer?.playerOpenState
+        let state = NavigationManager.shared.miniPlayer?.playerOpenState
 
         // Dismiss any presented views if the player is not already open/dismissing since it will dismiss itself
         if state != .open, state != .animating {
@@ -700,29 +695,6 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         }
     }
 
-    func showSupporterSignIn(podcastInfo: PodcastInfo) {
-        let supporterVC = SupporterGratitudeViewController(podcastInfo: podcastInfo)
-        let controller = view.window?.rootViewController
-        controller?.present(SJUIUtils.popupNavController(for: supporterVC), animated: true, completion: nil)
-    }
-
-    func showSupporterSignIn(bundleUuid: String) {
-        let supporterVC = SupporterGratitudeViewController(bundleUuid: bundleUuid)
-        let controller = view.window?.rootViewController
-        controller?.present(SJUIUtils.popupNavController(for: supporterVC), animated: true, completion: nil)
-    }
-
-    func showSupporterBundleDetails(bundleUuid: String?) {
-        switchToTab(.profile)
-        if let navController = selectedViewController as? UINavigationController {
-            navController.popToRootViewController(animated: false)
-            let supporterVC = SupporterContributionsViewController()
-            supporterVC.bundleUuidToOpen = bundleUuid
-            navController.pushViewController(AccountViewController(), animated: false)
-            navController.pushViewController(supporterVC, animated: true)
-        }
-    }
-
     func showEndOfYearStories() {
         guard let presentedViewController else {
             endOfYear.showStories(in: self, from: .modal)
@@ -738,15 +710,19 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
         presentedViewController?.dismiss(animated: true, completion: completion)
     }
 
-    func showOnboardingFlow(flow: OnboardingFlow.Flow?) {
-        let controller = OnboardingFlow.shared.begin(flow: flow ?? .initialOnboarding, source: .onboarding)
-        guard let presentedViewController else {
-            present(controller, animated: true)
-            return
-        }
+    func showOnboardingFlow(flow: OnboardingFlow.Flow?, source: PlusUpgradeViewSource?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
 
-        presentedViewController.dismiss(animated: true) {
-            self.present(controller, animated: true)
+            let controller = OnboardingFlow.shared.begin(flow: flow ?? .initialOnboarding, source: source ?? .onboarding, traitCollection: self.traitCollection)
+            guard let presentedViewController = self.presentedViewController else {
+                self.present(controller, animated: true)
+                return
+            }
+
+            presentedViewController.dismiss(animated: true) {
+                self.present(controller, animated: true)
+            }
         }
     }
 
@@ -761,7 +737,7 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     @discardableResult
     private func switchToTab(_ tab: Tab) -> Bool {
-        guard let miniPlayer = NavigationManager.sharedManager.miniPlayer else { return false }
+        guard let miniPlayer = NavigationManager.shared.miniPlayer else { return false }
 
         if miniPlayer.playerOpenState == .animating {
             return false // can't switch tabs while animating
@@ -778,8 +754,12 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     // MARK: - End of Year
 
+    /// Whether End of Year has a badge waiting on the Profile tab, which it shares with What's New.
+    private var showsEndOfYearBadge = false
+
     @objc private func profileSeen() {
-        profileTabBarItem.badgeValue = nil
+        showsEndOfYearBadge = false
+        updateProfileTabBadge()
         if let year = endOfYear.storyModelType?.year {
             Settings.setShowBadgeForEndOfYear(false, year: year)
         }
@@ -829,18 +809,18 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
     // MARK: - End of Year
 
     private func updateTabBarColor() {
-        tabBar.unselectedItemTintColor = AppTheme.unselectedTabBarItemColor()
-        tabBar.tintColor = AppTheme.tabBarItemTintColor()
+        tabBar.unselectedItemTintColor = AppTheme.unselectedTabBarItemColor
+        tabBar.tintColor = AppTheme.tabBarItemTintColor
 
         // Liquid Glass renders its own translucent material, so skip the opaque
         // background appearance below — but the theme tint above must still apply.
         guard !LiquidGlass.isEnabled else { return }
 
-        self.view.backgroundColor = AppTheme.viewBackgroundColor()
+        self.view.backgroundColor = AppTheme.viewBackgroundColor
 
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = AppTheme.tabBarBackgroundColor()
+        appearance.backgroundColor = AppTheme.tabBarBackgroundColor
 
         // Change badge colors
         [appearance.stackedLayoutAppearance,
@@ -857,7 +837,8 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     private func displayEndOfYearBadgeIfNeeded() {
         if EndOfYear.isEligible, let year = endOfYear.storyModelType?.year, Settings.showBadgeForEndOfYear(year) {
-            profileTabBarItem.badgeValue = "●"
+            showsEndOfYearBadge = true
+            updateProfileTabBadge()
         }
     }
 
@@ -884,12 +865,12 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     private var lastNotifiedAboutDark: Bool?
     private func fireSystemThemeMayHaveChanged() {
-        if !Settings.shouldFollowSystemTheme() { return } // if the user has turned this off, then ignore system theme changes
+        if !Settings.shouldFollowSystemTheme { return } // if the user has turned this off, then ignore system theme changes
 
         let isDark = Theme.systemIsDark
         if lastNotifiedAboutDark == nil || isDark != lastNotifiedAboutDark {
             lastNotifiedAboutDark = isDark
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.systemThemeMayHaveChanged, object: isDark)
+            NotificationCenter.default.post(name: Constants.Notifications.systemThemeMayHaveChanged, object: isDark)
         }
     }
 
@@ -904,30 +885,30 @@ class MainTabBarController: UITabBarController, NavigationProtocol {
 
     private func checkSubscriptionCancelledAcknowledgement() {
         let renewing = SubscriptionHelper.hasRenewingSubscription()
-        let cancelAcknowledged = Settings.subscriptionCancelledAcknowledged()
+        let cancelAcknowledged = Settings.subscriptionCancelledAcknowledged
         let giftDays = SubscriptionHelper.subscriptionGiftDays()
         let timeToSubscriptionExpiry = SubscriptionHelper.timeToSubscriptionExpiry() ?? 0
 
         if !renewing, !cancelAcknowledged, giftDays == 0, timeToSubscriptionExpiry < 0 {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.subscriptionCancelledAcknowledgePageKey, data: nil)
+            NavigationManager.shared.navigateTo(.subscriptionCancelledAcknowledgePage)
         }
     }
 
     private func checkWhatsNewAcknowledged() {
-        guard let whatsNewInfo = WhatsNewHelper.extractWhatsNewInfo(), whatsNewInfo.versionCode > Settings.whatsNewLastAcknowledged() else { return }
+        guard let whatsNewInfo = WhatsNewHelper.extractWhatsNewInfo(), whatsNewInfo.versionCode > Settings.whatsNewLastAcknowledged else { return }
 
         if ProcessInfo().isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: whatsNewInfo.minOSVersion, minorVersion: 0, patchVersion: 0)) {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.showWhatsNewPageKey, data: [NavigationManager.whatsNewInfoKey: whatsNewInfo])
+            NavigationManager.shared.navigateTo(.showWhatsNewPage(whatsNewInfo))
         } else {
-            Settings.setWhatsNewLastAcknowledged(whatsNewInfo.versionCode)
+            Settings.whatsNewLastAcknowledged = whatsNewInfo.versionCode
         }
     }
 
     private func checkPromotionFinishedAcknowledged() {
-        let promoFinishedAcknowledged = Settings.promotionFinishedAcknowledged()
+        let promoFinishedAcknowledged = Settings.promotionFinishedAcknowledged
         let giftDays = SubscriptionHelper.subscriptionGiftDays()
         let timeToSubscriptionExpiry = SubscriptionHelper.timeToSubscriptionExpiry() ?? 0
-        if giftDays > 0, !promoFinishedAcknowledged, timeToSubscriptionExpiry < 0 { NavigationManager.sharedManager.navigateTo(NavigationManager.showPromotionFinishedPageKey, data: nil)
+        if giftDays > 0, !promoFinishedAcknowledged, timeToSubscriptionExpiry < 0 { NavigationManager.shared.navigateTo(.showPromotionFinishedPage)
         }
     }
 
@@ -961,34 +942,37 @@ private extension MainTabBarController {
 
         bookmarkManager.onBookmarkCreated
             .receive(on: RunLoop.main)
-            .filter { _ in
-                UIApplication.shared.applicationState == .active
+            .filter { event in
+                event.source != .transcript
+                && UIApplication.shared.applicationState == .active
                 && !CarPlayHelper.isConnectedToCarPlay
-                && NavigationManager.sharedManager.miniPlayer?.playerOpenState == .closed
+                && NavigationManager.shared.miniPlayer?.playerOpenState == .closed
             }
             .compactMap { event in
-                bookmarkManager.bookmark(for: event.uuid)
+                bookmarkManager.bookmark(for: event.uuid).map { ($0, event.source) }
             }
-            .sink { [weak self] bookmark in
-                self?.showToast(for: bookmark)
+            .sink { [weak self] bookmark, source in
+                self?.showToast(for: bookmark, source: source)
             }
             .store(in: &cancellables)
     }
 
-    func showToast(for bookmark: Bookmark) {
+    func showToast(for bookmark: Bookmark, source: BookmarkAnalyticsSource) {
         let bookmarkManager = PlaybackManager.shared.bookmarkManager
 
         let title = bookmark.title
         let message = title == L10n.bookmarkDefaultTitle ? L10n.bookmarkAdded : L10n.bookmarkAddedNotification(title)
 
         let action = Toast.Action(title: L10n.changeBookmarkTitle) { [weak self] in
-            let controller = BookmarkEditTitleViewController(manager: bookmarkManager, bookmark: bookmark, state: .updating, onDismiss: { [weak self] updatedTitle, _ in
-                guard title != updatedTitle else { return }
+            // Re-read: a generated title may have been saved since the toast was shown
+            let bookmark = bookmarkManager.bookmark(for: bookmark.uuid) ?? bookmark
+            let title = bookmark.title
+
+            let controller = BookmarkEditTitleViewController(manager: bookmarkManager, bookmark: bookmark, state: .updating, style: .themed, source: source, onDismiss: { [weak self] outcome in
+                guard case .saved(let updatedTitle) = outcome, title != updatedTitle else { return }
 
                 self?.handleBookmarkTitleUpdated(updatedTitle: updatedTitle)
             })
-
-            controller.source = .headphones
 
             self?.presentFromRootController(controller)
         }
@@ -1006,8 +990,8 @@ private extension MainTabBarController {
 
     func showBookmarksInPlayer() {
         dismissIfNeeded {
-            NavigationManager.sharedManager.miniPlayer?.openFullScreenPlayer {
-                NavigationManager.sharedManager.miniPlayer?.fullScreenPlayer?.scrollToBookmarks()
+            NavigationManager.shared.miniPlayer?.openFullScreenPlayer {
+                NavigationManager.shared.miniPlayer?.fullScreenPlayer?.scrollToBookmarks()
             }
         }
     }
@@ -1042,11 +1026,50 @@ private extension MainTabBarController {
 // MARK: - App Launch Prompts
 
 private extension MainTabBarController {
+    func showLaunchPromptsIfNeeded(isFirstAppearance: Bool) {
+        checkSubscriptionStatusChanged()
+        checkPromotionFinishedAcknowledged()
+        checkWhatsNewAcknowledged()
+
+        // Show any app launch announcements/prompts only once
+        if isFirstAppearance {
+            showWhatsNewIfNeeded()
+            showEndOfYearPromptIfNeeded()
+            showPlayback2026SheetIfNeeded()
+        }
+
+        showInitialOnboardingIfNeeded()
+
+        if DataManager.loginAgain {
+            loginAgain()
+        }
+    }
+
     func showEndOfYearPromptIfNeeded() {
         // Only show the prompt if there isn't an active announcement flow
         guard !isShowingWhatsNew, AnnouncementFlow.current == .none else { return }
 
         endOfYear.showPromptBasedOnState(in: self)
+    }
+
+    func showPlayback2026SheetIfNeeded() {
+        Task {
+            guard await Playback2026.checkEligibility(), !isShowingWhatsNew, AnnouncementFlow.current == .none, !isInitialOnboardingPending else { return }
+
+            Playback2026.showSheetIfNeeded(in: self)
+        }
+    }
+
+    private var isInitialOnboardingPending: Bool {
+        let hasCompletedInitialOnboarding = Settings.shouldShowInitialOnboardingFlow == false && Settings.hasSeenInitialOnboardingBefore
+        return !SyncManager.isUserLoggedIn() && !hasCompletedInitialOnboarding
+    }
+
+    func observersForPlayback2026() {
+        NotificationCenter.default.addObserver(forName: .onboardingFlowDidDismiss, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !Playback2026.startAfterSignInIfNeeded(from: self) else { return }
+            self.showPlayback2026SheetIfNeeded()
+        }
     }
 
     func showWhatsNewIfNeeded() {
@@ -1063,42 +1086,17 @@ private extension MainTabBarController {
 
 extension MainTabBarController {
 
-    func showNotificationsPermissions() {
-        present(NotificationsPermissionsViewModel.makeController(), animated: true)
+    func showNotificationsPermissions(isNewAccount: Bool) {
+        // Present inline so it beats the `.onboardingFlowDidDismiss` EOY prompt; skip only when
+        // another flow is already presenting, since we can't stack on it.
+        guard presentedViewController == nil else { return }
+        present(NotificationsPermissionsViewModel.makeController(isNewAccount: isNewAccount), animated: true)
     }
 }
 
 // MARK: - Error Status
 
 extension MainTabBarController {
-
-    private func setupErrorBanner() {
-        view.addSubview(errorBanner)
-        errorBanner.addSubview(errorLabel)
-
-        let bottomSpacing = errorBanner.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        bottomSpacing.priority = .defaultLow
-        self.errorBottomSpacing = bottomSpacing
-
-        errorBanner.isUserInteractionEnabled = true
-        let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(errorTapped))
-        errorBanner.addGestureRecognizer(tapRecognizer)
-
-        NSLayoutConstraint.activate([
-            // Pin banner to the very bottom of the view (below tab bar)
-            errorBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            errorBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bottomSpacing,
-            errorBanner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-
-            // Error label
-            errorLabel.leadingAnchor.constraint(greaterThanOrEqualTo: errorBanner.leadingAnchor, constant: 16),
-            errorLabel.trailingAnchor.constraint(lessThanOrEqualTo: errorBanner.trailingAnchor, constant: -16),
-            errorLabel.centerXAnchor.constraint(equalTo: errorBanner.centerXAnchor),
-            errorLabel.topAnchor.constraint(equalTo: errorBanner.topAnchor, constant: 0),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.bottomAnchor, constant: 0),
-        ])
-    }
 
     private func setupErrorObservers() {
         let errorRelevantNotifications = Set([Constants.Notifications.playbackFailed, Constants.Notifications.playbackStarted, Constants.Notifications.playbackPaused])
@@ -1115,76 +1113,63 @@ extension MainTabBarController {
                 self?.hideError()
                 return
             }
-            if self?.errorBanner.isHidden == true {
+            if self?.isShowingErrorToast == false {
                 self?.showError(error, autoDismissAfter: 5)
             }
         }
     }
 
-    private func showError(_ error: PlaybackManager.PlaybackError, autoDismissAfter seconds: TimeInterval? = nil) {
-        if !(presentedViewController is PlayerContainerViewController) {
-            // do not track this if the full screen player is visible
-            AnalyticsPlaybackHelper.shared.playbackErrorShown(playerSource: .miniPlayer)
-        }
-        errorLabel.attributedText = error.shortUserAttributedMessage(mainColor: AppTheme.mainTextColor(), interactiveColor: ThemeColor.primaryInteractive01())
-        errorBanner.isUserInteractionEnabled = error.userAction != nil
-        errorBanner.layoutIfNeeded()
-        errorBanner.isHidden = false
-        errorBottomSpacing?.priority = .required
-        UIView.animate(withDuration: 0.3,
-                       delay: 0,
-                       options: .curveEaseInOut) { [weak self] in
-            guard let self else { return }
-            self.errorBanner.alpha = 1
-            let baseBottom = view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom
-            // Push child content up so it doesn't hide behind the shifted tab bar
-            self.additionalSafeAreaInsets = UIEdgeInsets(
-                top: 0, left: 0, bottom: self.errorBannerHeight - baseBottom, right: 0
-            )
-            self.view.layoutIfNeeded()
-        }
+    private func showError(_ error: PlaybackManager.PlaybackError, autoDismissAfter seconds: TimeInterval) {
+        // the full screen player shows the error itself
+        guard !(presentedViewController is PlayerContainerViewController) else { return }
+        AnalyticsPlaybackHelper.shared.playbackErrorShown(playerSource: .miniPlayer)
 
+        var actions: [Toast.Action]?
+        if let url = error.userAction {
+            actions = [Toast.Action(title: String(L10n.learnMore).sentenceCased) { [weak self] in
+                self?.openErrorHelp(url)
+            }]
+        }
+        Toast.show(error.shortUserMessage, actions: actions, dismissAfter: .interval(seconds), bottomInset: toastBottomInset)
+
+        isShowingErrorToast = true
         dismissErrorWorkItem?.cancel()
-        if let seconds {
-            let item = DispatchWorkItem { [weak self] in self?.hideError() }
-            dismissErrorWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
-        }
+        let item = DispatchWorkItem { [weak self] in self?.isShowingErrorToast = false }
+        dismissErrorWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
-    @objc private func hideError() {
-        errorBottomSpacing?.priority = .defaultLow
-        UIView.animate(withDuration: 0.3,
-                       delay: 0,
-                       options: .curveEaseInOut) { [weak self] in
-            guard let self else { return }
-            self.errorBanner.alpha = 0
-
-            // Reset content insets
-            self.additionalSafeAreaInsets = .zero
-            self.view.layoutIfNeeded()
-        } completion: { [weak self] _ in
-            self?.errorBanner.isHidden = true
+    /// The distance from the bottom of the window to the top of the tab bar or the mini player, whichever is higher.
+    private var toastBottomInset: CGFloat {
+        guard let window = view.window else { return 0 }
+        var top = window.bounds.height - window.safeAreaInsets.bottom
+        let tabBarTop = tabBar.convert(tabBar.bounds, to: nil).minY
+        if tabBarTop > window.bounds.midY {
+            top = min(top, tabBarTop)
         }
+        if let miniPlayerView = NavigationManager.shared.miniPlayer?.view, miniPlayerView.window != nil, !miniPlayerView.isHidden {
+            let frame = miniPlayerView.convert(miniPlayerView.bounds, to: nil)
+            if frame.height > 0 {
+                top = min(top, frame.minY)
+            }
+        }
+        return max(0, window.bounds.height - top)
     }
 
-    @objc private func errorTapped() {
-        guard let error = PlaybackManager.shared.activeError,
-              let url = error.userAction
-        else {
-            return
-        }
+    private func hideError() {
+        guard isShowingErrorToast else { return }
+        isShowingErrorToast = false
+        dismissErrorWorkItem?.cancel()
+        Toast.dismiss()
+    }
+
+    private func openErrorHelp(_ url: URL) {
         AnalyticsPlaybackHelper.shared.playbackErrorTapped(playerSource: .miniPlayer)
         #if !APPCLIP
         let safariViewController = SFSafariViewController(with: url)
         safariViewController.modalPresentationStyle = .formSheet
         self.present(safariViewController, animated: true, completion: nil)
         #endif
-    }
-
-    private func updateErrorColor() {
-        errorBanner.backgroundColor = LiquidGlass.isEnabled ? UIColor.clear : AppTheme.tabBarBackgroundColor()
-        errorLabel.textColor = AppTheme.mainTextColor()
     }
 }
 
@@ -1193,8 +1178,10 @@ extension MainTabBarController {
 private extension MainTabBarController {
     static let profileTabIconSize: CGFloat = 26
 
-    @objc func refreshProfileTabAvatar() {
-        loadProfileTabAvatar(forceRefresh: false)
+    @objc nonisolated func refreshProfileTabAvatar() {
+        MainActor.runOrDispatch { [weak self] in
+            self?.loadProfileTabAvatar(forceRefresh: false)
+        }
     }
 
     @objc func refreshProfileTabAvatarForcingReload() {
@@ -1237,7 +1224,7 @@ extension MainTabBarController {
         guard #available(iOS 26.0, *) else { return }
 
         // Clamping lives in `composeUpNextTabImage`; track the true count here.
-        let count = PlaybackManager.shared.queue.upNextCount()
+        let count = PlaybackManager.shared.queue.upNextCount
         let previous = previousUpNextCount
         previousUpNextCount = count
 
@@ -1262,5 +1249,51 @@ extension MainTabBarController {
     func resetUpNextTabImage() {
         upNextTabBarItem.image = UIImage(named: "upnext_tab")
         upNextTabBarItem.selectedImage = nil
+    }
+}
+
+// MARK: - What's New
+
+private extension MainTabBarController {
+    /// Keeps the dot on the Profile tab in step with the feed: it shows while the feed has an unread
+    /// message the tab hasn't pointed the user at, unless the user turned the dot off in Settings, and
+    /// tapping the tab takes it off.
+    func observeWhatsNewFeed() {
+        guard FeatureFlag.whatsNewFeed.enabled else { return }
+
+        let manager = WhatsNewManager.shared
+        Publishers.Merge4(
+            manager.$catalog.map { _ in },
+            manager.$readState.map { _ in },
+            NotificationCenter.default.publisher(for: ServerNotifications.subscriptionStatusChanged).map { _ in },
+            NotificationCenter.default.publisher(for: ServerNotifications.showWhatsNewDotChanged).map { _ in }
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.updateProfileTabBadge()
+        }
+        .store(in: &cancellables)
+
+        // Signing in is the first chance to reconcile with the account, and the messages the user
+        // read on their other devices shouldn't wait for the next foreground to be cleared here.
+        NotificationCenter.default.publisher(for: .userSignedIn)
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                manager.syncReadState()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .serverUserWillBeSignedOut)
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                manager.forgetReadMessages()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Shows the dot while End of Year or What's New has something waiting on Profile.
+    func updateProfileTabBadge() {
+        let showsWhatsNewBadge = FeatureFlag.whatsNewFeed.enabled && WhatsNewManager.shared.showsDotOnProfileTab()
+        profileTabBarItem.badgeValue = showsEndOfYearBadge || showsWhatsNewBadge ? "●" : nil
     }
 }

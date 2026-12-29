@@ -5,12 +5,12 @@ import PocketCastsUtils
 extension SyncTask {
     func processServerPlaylists(_ playlists: [(EpisodeFilter, [Episode])]) {
         // before looking at the server playlists, mark any we have here locally as needing to be syncing so they get pushed up with the next sync
-        DataManager.sharedManager.markAllPlaylistsUnsynced()
+        dataManager.markAllPlaylistsUnsynced()
 
         playlists.forEach { playlist, serverEpisodes in
             // if we have this playlist locally, assume the server version is more up to date, so blow ours away
-            if let localPlaylist = DataManager.sharedManager.findPlaylist(uuid: playlist.uuid) {
-                DataManager.sharedManager.delete(playlist: localPlaylist)
+            if let localPlaylist = dataManager.findPlaylist(uuid: playlist.uuid) {
+                dataManager.delete(playlist: localPlaylist)
             }
 
             // save the server version of the filter, as long as it's not deleted
@@ -18,17 +18,23 @@ extension SyncTask {
                 return
             }
 
+            if FeatureFlag.skipEmptyPlaylistQueriesInFullSync.enabled, serverEpisodes.isEmpty {
+                playlist.syncStatus = SyncStatus.synced.rawValue
+                dataManager.save(playlist: playlist)
+                return
+            }
+
             var addedEpisodes: [Episode] = []
 
             // Add missing episodes
-            let matchedEpisodeUuids = Set(DataManager.sharedManager.playlistEpisodes(for: playlist).map { $0.uuid })
+            let matchedEpisodeUuids = Set(dataManager.playlistEpisodes(for: playlist).map { $0.uuid })
             addedEpisodes = serverEpisodes.filter { !matchedEpisodeUuids.contains($0.uuid) }
 
             playlist.syncStatus = SyncStatus.synced.rawValue
-            DataManager.sharedManager.save(playlist: playlist)
-            let didAdd = DataManager.sharedManager.add(episodes: addedEpisodes, to: playlist)
+            dataManager.save(playlist: playlist)
+            let didAdd = dataManager.add(episodes: addedEpisodes, to: playlist)
             if !didAdd {
-                let playlistCount = DataManager.sharedManager.allPlaylistEpisodeCount(for: playlist, episodeUuidToAdd: nil, includingArchivedEpisodes: true)
+                let playlistCount = dataManager.allPlaylistEpisodeCount(for: playlist, episodeUuidToAdd: nil, includingArchivedEpisodes: true)
                 FileLog.shared.addMessage("SyncTask: Tried to add too many episodes from server playlist \(playlist.playlistName) episodeCount: \(addedEpisodes) playlistCount: \(playlistCount)")
             }
         }
@@ -36,10 +42,10 @@ extension SyncTask {
 
     func processServerHomeGrid(podcasts: [PodcastSyncInfo]?, folders: [FolderSyncInfo]?, lastSyncAt: String) {
         // before looking at the server podcasts, mark any we have here locally as needing to be syncing so they get pushed up with the next sync
-        DataManager.sharedManager.markAllPodcastsUnsyncedWhereLastSyncAtNot(lastSyncAt)
+        dataManager.markAllPodcastsUnsyncedWhereLastSyncAtNot(lastSyncAt)
 
         // for folders we take the opposite approach, anything you currently have on device is old and should be replaced with the server copy
-        DataManager.sharedManager.clearAllFolderInformation()
+        dataManager.clearAllFolderInformation()
 
         // import any folders first, since that's fast and needs no extra calls
         if let folders {
@@ -74,62 +80,122 @@ extension SyncTask {
     func processPodcast(_ podcast: PodcastSyncInfo, lastSyncAt: String) {
         guard let uuid = podcast.uuid else { return }
 
-        if let localPodcast = DataManager.sharedManager.findPodcast(uuid: uuid), lastSyncAt == localPodcast.fullSyncLastSyncAt {
+        if let localPodcast = dataManager.findPodcast(uuid: uuid), lastSyncAt == localPodcast.fullSyncLastSyncAt {
             FileLog.shared.addMessage("Skipping processing of podcast \(uuid) in full sync, already done previously")
             return
         }
 
         FileLog.shared.addMessage("Processing podcast \(uuid)")
+        let deadline = DispatchTime.now() + 30.seconds
         let dispatchGroup = DispatchGroup()
         dispatchGroup.enter()
-        ServerPodcastManager.shared.addFromUuid(podcastUuid: uuid, subscribe: true) { success in
-            if !success {
+        if FeatureFlag.fullSyncEpisodeStateInParallel.enabled {
+            addPodcastWithEpisodeState(podcast, uuid: uuid, lastSyncAt: lastSyncAt) {
                 dispatchGroup.leave()
+            }
+        } else {
+            addPodcastThenRetrieveEpisodeState(podcast, uuid: uuid, lastSyncAt: lastSyncAt) {
+                dispatchGroup.leave()
+            }
+        }
+
+        _ = dispatchGroup.wait(timeout: deadline)
+    }
+
+    private func addPodcastThenRetrieveEpisodeState(_ podcast: PodcastSyncInfo, uuid: String, lastSyncAt: String, completion: @escaping () -> Void) {
+        serverPodcastManager.addFromUuid(podcastUuid: uuid, subscribe: true, fromSync: true) { success in
+            if !success {
+                completion()
 
                 return
             }
 
-            guard let localPodcast = DataManager.sharedManager.findPodcast(uuid: uuid) else { return }
+            guard let localPodcast = self.dataManager.findPodcast(uuid: uuid) else { return }
 
-            // we have added the podcast locally so add the synced info for it
-            if let startFrom = podcast.autoStartFrom {
-                localPodcast.startFrom = Int32(startFrom)
-            }
-            if let skipLast = podcast.autoSkipLast {
-                localPodcast.skipLast = Int32(skipLast)
-            }
-            localPodcast.syncStatus = SyncStatus.synced.rawValue
-            localPodcast.fullSyncLastSyncAt = lastSyncAt
-
-            if let addedDate = podcast.dateAdded {
-                localPodcast.addedDate = addedDate
-            }
-
-            localPodcast.folderUuid = podcast.folderUuid
-
-            if let sortOrder = podcast.sortPosition {
-                localPodcast.sortOrder = sortOrder
-            }
-
-            if let settings = podcast.settings {
-                self.processSettings(settings, to: localPodcast)
-            }
+            self.applySyncInfo(podcast, lastSyncAt: lastSyncAt, to: localPodcast)
 
             // now grab the sync info for the episodes
             let retrieveEpisodesTask = RetrieveEpisodesTask(podcastUuid: uuid)
             retrieveEpisodesTask.completion = { episodes in
-                DataManager.sharedManager.save(podcast: localPodcast)
+                self.dataManager.save(podcast: localPodcast)
 
                 guard let episodes else { return }
 
-                DataManager.sharedManager.saveBulkEpisodeSyncInfo(episodes: DataConverter.convert(syncInfoEpisodes: episodes))
+                self.dataManager.saveBulkEpisodeSyncInfo(episodes: DataConverter.convert(syncInfoEpisodes: episodes))
             }
             retrieveEpisodesTask.runTaskSynchronously()
-            dispatchGroup.leave()
+            completion()
+        }
+    }
+
+    private func addPodcastWithEpisodeState(_ podcast: PodcastSyncInfo, uuid: String, lastSyncAt: String, completion: @escaping () -> Void) {
+        let loadedPodcast = FullSyncLoadedPodcast()
+        let podcastLoaded = DispatchGroup()
+
+        podcastLoaded.enter()
+        CacheServerHandler.shared.loadPodcastInfo(podcastUuid: uuid) { podcastInfo, lastModified in
+            loadedPodcast.podcastInfo = podcastInfo
+            loadedPodcast.lastModified = lastModified
+            podcastLoaded.leave()
         }
 
-        _ = dispatchGroup.wait(timeout: .now() + 30.seconds)
+        let episodes = ApiServerHandler.shared.retrieveEpisodeTaskSynchronouusly(podcastUuid: uuid)
+
+        podcastLoaded.notify(queue: .global()) {
+            guard let podcastInfo = loadedPodcast.podcastInfo else {
+                completion()
+                return
+            }
+
+            self.serverPodcastManager.addFromJson(podcastUuid: uuid, lastModified: loadedPodcast.lastModified, podcastInfo: podcastInfo, subscribe: true, autoDownloads: 0, fromSync: true) { added in
+                defer { completion() }
+
+                guard added, let localPodcast = self.dataManager.findPodcast(uuid: uuid) else { return }
+
+                self.applySyncInfo(podcast, lastSyncAt: lastSyncAt, to: localPodcast)
+                self.dataManager.save(podcast: localPodcast)
+
+                guard let episodes else {
+                    FileLog.shared.addMessage("SyncTask: Couldn't retrieve the episode state for podcast \(uuid)")
+                    return
+                }
+
+                self.dataManager.saveBulkEpisodeSyncInfo(episodes: DataConverter.convert(syncInfoEpisodes: episodes))
+            }
+        }
     }
+
+    private func applySyncInfo(_ podcast: PodcastSyncInfo, lastSyncAt: String, to localPodcast: Podcast) {
+        // we have added the podcast locally so add the synced info for it
+        if let startFrom = podcast.autoStartFrom {
+            localPodcast.startFrom = Int32(startFrom)
+        }
+        if let skipLast = podcast.autoSkipLast {
+            localPodcast.skipLast = Int32(skipLast)
+        }
+        localPodcast.syncStatus = SyncStatus.synced.rawValue
+        localPodcast.fullSyncLastSyncAt = lastSyncAt
+
+        if let addedDate = podcast.dateAdded {
+            localPodcast.addedDate = addedDate
+        }
+
+        localPodcast.folderUuid = podcast.folderUuid
+
+        if let sortOrder = podcast.sortPosition {
+            localPodcast.sortOrder = sortOrder
+        }
+
+        if let settings = podcast.settings {
+            processSettings(settings, to: localPodcast)
+        }
+    }
+}
+
+/// The podcast the full sync loads while the import thread requests its episode state
+private final class FullSyncLoadedPodcast: @unchecked Sendable {
+    var podcastInfo: [String: Any]?
+    var lastModified: String?
 }
 
 // MARK: - Bookmarks
@@ -146,12 +212,16 @@ extension SyncTask {
             await bookmarkManager.markAllBookmarksAsSynced()
 
             for apiBookmark in bookmarks {
-                await bookmarkManager.remove(apiBookmark: apiBookmark).when(false) {
-                    FileLog.shared.addMessage("SyncTask: Process Server Bookmarks - Could not delete existing bookmark: \(apiBookmark.bookmarkUuid)")
+                let existingBookmark = bookmarkManager.bookmark(for: apiBookmark.bookmarkUuid, allowDeleted: true)
+
+                if let existingBookmark {
+                    await bookmarkManager.permanentlyDelete(bookmarks: [existingBookmark]).when(false) {
+                        FileLog.shared.addMessage("SyncTask: Process Server Bookmarks - Could not delete existing bookmark: \(apiBookmark.bookmarkUuid)")
+                    }
                 }
 
                 // Add the incoming bookmark to the database
-                bookmarkManager.add(from: apiBookmark).when(.none) {
+                bookmarkManager.add(from: apiBookmark, existingBookmark: existingBookmark).when(.none) {
                     FileLog.shared.addMessage("SyncTask: Process Server Bookmarks - Could not add bookmark: \(String(describing: try? apiBookmark.jsonString()))")
                 }
             }
@@ -164,22 +234,22 @@ extension SyncTask {
 }
 
 private extension BookmarkDataManager {
-    func add(from apiBookmark: Api_BookmarkResponse) -> String? {
-        add(uuid: apiBookmark.bookmarkUuid,
-            episodeUuid: apiBookmark.episodeUuid,
-            podcastUuid: apiBookmark.podcastUuid,
-            title: apiBookmark.title,
-            time: .init(apiBookmark.time),
-            dateCreated: apiBookmark.createdAt.date,
-            syncStatus: .synced)
-    }
+    func add(from apiBookmark: Api_BookmarkResponse, existingBookmark: Bookmark?) -> String? {
+        let takesServerPassage = apiBookmark.passageModifiedDate.map { $0 >= (existingBookmark?.passageModified ?? .distantPast) } ?? false
+        let takesServerReferenceTime = apiBookmark.referenceTimeModifiedDate.map { $0 >= (existingBookmark?.referenceTimeModified ?? .distantPast) } ?? false
 
-    func remove(apiBookmark: Api_BookmarkResponse) async -> Bool? {
-        guard let bookmark = bookmark(for: apiBookmark.bookmarkUuid, allowDeleted: true) else {
-            return nil
-        }
-
-        return await permanentlyDelete(bookmarks: [bookmark])
+        return add(uuid: apiBookmark.bookmarkUuid,
+                   episodeUuid: apiBookmark.episodeUuid,
+                   podcastUuid: apiBookmark.podcastUuid == DataConstants.userEpisodeFakePodcastId ? nil : apiBookmark.podcastUuid,
+                   title: apiBookmark.title,
+                   time: .init(apiBookmark.time),
+                   dateCreated: apiBookmark.createdAt.date,
+                   passage: takesServerPassage ? apiBookmark.bookmarkPassage : existingBookmark?.passage,
+                   passageLocation: takesServerPassage ? apiBookmark.bookmarkPassageLocation : existingBookmark?.passageLocation,
+                   passageModified: takesServerPassage ? apiBookmark.passageModifiedDate : existingBookmark?.passageModified,
+                   referenceTime: takesServerReferenceTime ? apiBookmark.bookmarkReferenceTime : existingBookmark?.referenceTime,
+                   referenceTimeModified: takesServerReferenceTime ? apiBookmark.referenceTimeModifiedDate : existingBookmark?.referenceTimeModified,
+                   syncStatus: .synced)
     }
 }
 

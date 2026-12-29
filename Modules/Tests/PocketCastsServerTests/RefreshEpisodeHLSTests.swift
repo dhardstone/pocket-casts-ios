@@ -7,7 +7,10 @@ import PocketCastsDataModel
 final class RefreshEpisodeHLSTests: XCTestCase {
 
     private func decode(_ json: String) throws -> RefreshEpisode {
-        try JSONDecoder().decode(RefreshEpisode.self, from: Data(json.utf8))
+        let response = ServerHelper.decodeRefreshResponse(from: Data("""
+        { "status": "ok", "result": { "podcast_updates": { "podcast-uuid": [\(json)] } } }
+        """.utf8))
+        return try XCTUnwrap(response.result?.podcastUpdates?["podcast-uuid"]?.first)
     }
 
     func testDecodesHlsUrlFromAlternateEnclosures() throws {
@@ -18,6 +21,19 @@ final class RefreshEpisodeHLSTests: XCTestCase {
           ] }
         """)
         XCTAssertEqual(episode.hlsUrl, "https://example.com/master.m3u8")
+    }
+
+    /// Feeds advertise HLS under several types.
+    func testMatchesEveryAdvertisedHlsType() throws {
+        for type in ["application/x-mpegURL", "application/mpegURL", "application/vnd.apple.mpegurl"] {
+            let episode = try decode("""
+            { "uuid": "abc",
+              "alternate_enclosures": [
+                { "type": "\(type)", "sources": [{ "uri": "https://example.com/master.m3u8" }] }
+              ] }
+            """)
+            XCTAssertEqual(episode.hlsUrl, "https://example.com/master.m3u8", "failed for type \(type)")
+        }
     }
 
     func testPicksHlsAmongOtherEnclosures() throws {

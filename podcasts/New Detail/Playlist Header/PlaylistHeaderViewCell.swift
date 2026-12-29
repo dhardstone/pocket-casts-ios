@@ -3,6 +3,7 @@ import SwiftUI
 
 class PlaylistHeaderViewCell: ThemeableCell {
     static let reuseIdentifier = "PlaylistHeaderViewCellIdentifier"
+    static let minimumHeight: CGFloat = 335
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -28,8 +29,8 @@ class PlaylistHeaderViewCell: ThemeableCell {
     func configure(viewModel: PlaylistDetailViewModel) {
         contentConfiguration = UIHostingConfiguration {
             PlaylistHeaderView(viewModel: viewModel)
-                .environmentObject(Theme.sharedTheme)
-                .frame(maxWidth: .infinity, minHeight: 335, alignment: .leading)
+                .environmentObject(Theme.shared)
+                .frame(maxWidth: .infinity, minHeight: Self.minimumHeight, alignment: .leading)
         }
         .margins(.horizontal, 0)
         .margins(.vertical, 0)

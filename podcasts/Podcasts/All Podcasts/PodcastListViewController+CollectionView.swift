@@ -39,15 +39,19 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
             actions: [
                 .init(title: L10n.podcastGridDiscoverPodcasts, action: {
                     Analytics.track(.podcastsListDiscoverButtonTapped)
-                    NavigationManager.sharedManager.navigateTo(NavigationManager.discoverPageKey)
+                    NavigationManager.shared.navigateTo(.discoverPage())
                 })
             ],
             style: DefaultEmptyStateStyle.defaultStyle
         )
     }
 
+    private func emptyStateHorizontalMargin(in collectionView: UICollectionView) -> CGFloat {
+        16 - collectionView.contentInset.left
+    }
+
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let libraryType = Settings.libraryType()
+        let libraryType = Settings.libraryType
         let item = itemAt(indexPath: indexPath)
 
         if item?.isEmpty == true {
@@ -55,7 +59,7 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
             cell.contentConfiguration = UIHostingConfiguration {
                 makeEmptyStateView()
             }
-            .margins(.horizontal, 16)
+            .margins(.horizontal, emptyStateHorizontalMargin(in: collectionView))
             .margins(.vertical, 8)
             return cell
         }
@@ -77,8 +81,8 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         guard let item = itemAt(indexPath: indexPath) else { return }
 
-        let libraryType = Settings.libraryType()
-        let badgeType = Settings.podcastBadgeType()
+        let libraryType = Settings.libraryType
+        let badgeType = Settings.podcastBadgeType
 
         if libraryType == .list {
             if let podcast = item.podcast {
@@ -118,30 +122,36 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
 
         if let podcast = selectedItem?.podcast {
             Analytics.track(.podcastsListPodcastTapped)
-            NavigationManager.sharedManager.navigateTo(NavigationManager.podcastPageKey, data: [NavigationManager.podcastKey: podcast])
+            NavigationManager.shared.navigateTo(.podcastPage(.podcast(podcast), source: .podcastList))
         } else if let folder = selectedItem?.folder {
             Analytics.track(.podcastsListFolderTapped)
-            NavigationManager.sharedManager.navigateTo(NavigationManager.folderPageKey, data: [NavigationManager.folderKey: folder])
+            NavigationManager.shared.navigateTo(.folderPage(folder))
         }
     }
 
     // MARK: - Re-ordering
 
     func saveSortOrder() {
-        for (index, listItem) in gridItems.enumerated() {
-            if let podcast = listItem.podcast {
+        let orderedItems = HomeGridDataHelper.merge(
+            reorderedVisibleItems: gridItems.compactMap(\.gridItem),
+            into: HomeGridDataHelper.gridItems(orderedBy: Settings.homeFolderSortOrder),
+            id: \.id
+        )
+
+        for (index, item) in orderedItems.enumerated() {
+            if let podcast = item.podcast {
                 podcast.sortOrder = Int32(index)
-            } else if let folder = listItem.folder {
+            } else if let folder = item.folder {
                 folder.sortOrder = Int32(index)
             }
         }
 
-        let allPodcasts = gridItems.compactMap(\.podcast)
-        let allFolders = gridItems.compactMap(\.folder)
+        let allPodcasts = orderedItems.compactMap(\.podcast)
+        let allFolders = orderedItems.compactMap(\.folder)
 
-        DataManager.sharedManager.saveSortOrders(podcasts: allPodcasts)
-        DataManager.sharedManager.saveSortOrders(folders: allFolders, syncModified: TimeFormatter.currentUTCTimeInMillis())
-        Settings.setHomeFolderSortOrder(order: .custom)
+        DataManager.shared.saveSortOrders(podcasts: allPodcasts)
+        DataManager.shared.saveSortOrders(folders: allFolders, syncModified: TimeFormatter.currentUTCTimeInMillis())
+        Settings.homeFolderSortOrder = .custom
     }
 
     // MARK: - Row Sizing
@@ -150,13 +160,14 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
         let item = itemAt(indexPath: indexPath)
         if item?.isEmpty == true {
             let sizingView = makeEmptyStateView()
-                .environmentObject(Theme.sharedTheme)
+                .environmentObject(Theme.shared)
 
             let hostingController = UIHostingController(rootView: sizingView)
-            let targetSize = CGSize(width: collectionView.bounds.width - 32, height: UIView.layoutFittingCompressedSize.height)
+            let width = collectionView.bounds.width - collectionView.adjustedContentInset.left - collectionView.adjustedContentInset.right
+            let targetSize = CGSize(width: width - emptyStateHorizontalMargin(in: collectionView) * 2, height: .greatestFiniteMagnitude)
             let size = hostingController.sizeThatFits(in: targetSize)
 
-            return CGSize(width: collectionView.bounds.width, height: size.height)
+            return CGSize(width: width, height: size.height + 16)
         }
         return gridHelper.collectionView(collectionView, sizeForItemAt: indexPath, itemCount: itemCount())
     }
@@ -224,13 +235,15 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
         let backgroundColor = (podcastsCollectionView as? ThemeableCollectionView)!.style
         let isSameColor = ThemeColor.secondaryUi01() == AppTheme.colorForStyle(backgroundColor)
 
-        let additionalPadding: CGFloat = Settings.libraryType() == .list ? 16 : 0
+        let additionalPadding: CGFloat = Settings.libraryType == .list ? 16 : 0
 
-        return BannerAdView(model: bannerAdModel, colors: .podcastList(Theme.sharedTheme))
+        let isDisplayZoomed = (view.window?.windowScene?.screen ?? UIScreen.main).isDisplayZoomed
+
+        return BannerAdView(model: bannerAdModel, colors: .podcastList(Theme.shared), isDisplayZoomed: isDisplayZoomed)
             .padding(.top, !isSameColor ? 16 : 0)
             .padding(.bottom, additionalPadding)
             .padding(.horizontal, additionalPadding)
-            .environmentObject(Theme.sharedTheme)
+            .environmentObject(Theme.shared)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> CGSize {
@@ -248,5 +261,16 @@ extension PodcastListViewController: UICollectionViewDelegate, UICollectionViewD
 
         // Return zero height initially for animation, then full size after animation starts
         return isAnimatingBannerAd ? .zero : size
+    }
+}
+
+extension PodcastListViewController: UICollectionViewDataSourcePrefetching {
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let size: PodcastThumbnailSize = Settings.libraryType == .list ? .list : .grid
+        for indexPath in indexPaths {
+            if let podcastUuid = itemAt(indexPath: indexPath)?.podcast?.uuid {
+                ImageManager.shared.prefetchImage(podcastUuid: podcastUuid, size: size)
+            }
+        }
     }
 }

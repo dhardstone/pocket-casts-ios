@@ -26,8 +26,8 @@ class LargeListCell: ThemeableCollectionCell {
             subscribeButton.tintColor = ThemeColor.contrast01()
             subscribeButton.backgroundColor = ThemeColor.veil()
 
-            subscribeButton.offAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.follow : L10n.subscribe
-            subscribeButton.onAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.subscribed
+            subscribeButton.offAccessibilityLabel = L10n.follow
+            subscribeButton.onAccessibilityLabel = L10n.unfollow
         }
     }
 
@@ -48,6 +48,7 @@ class LargeListCell: ThemeableCollectionCell {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.contentMode = .center
         imageView.isHidden = true
+        imageView.accessibilityElementsHidden = true
         return imageView
     }()
 
@@ -60,8 +61,14 @@ class LargeListCell: ThemeableCollectionCell {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        setupExplicitBadge()
-        updateSize()
+        MainActor.assumeIsolated {
+            setupExplicitBadge()
+            updateSize()
+
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: LargeListCell, _) in
+                view.updateSize()
+            }
+        }
     }
 
     private func setupExplicitBadge() {
@@ -95,6 +102,7 @@ class LargeListCell: ThemeableCollectionCell {
             podcastTitle.text = title
             let isExplicit = FeatureFlag.showExplicitBadges.enabled && (discoverPodcast.isExplicit ?? false)
             explicitBadgeView.isHidden = !isExplicit
+            podcastTitle.accessibilityLabel = isExplicit ? ExplicitBadgeHelper.accessibilityTitle(title) : nil
             if isExplicit {
                 explicitBadgeView.image = ExplicitBadgeHelper.badgeImage()
             }
@@ -105,6 +113,7 @@ class LargeListCell: ThemeableCollectionCell {
         if let uuid = discoverPodcast.uuid {
             podcastImage.setPodcast(uuid: uuid, size: .grid)
         }
+        subscribeButton.setFollowAccessibilityLabels(podcastTitle: discoverPodcast.title?.localized)
         subscribeButton.currentlyOn = isSubscribed
         subscribeButton.tintColor = ThemeColor.contrast01()
         subscribeButton.backgroundColor = ThemeColor.veil()
@@ -116,7 +125,7 @@ class LargeListCell: ThemeableCollectionCell {
         if !subscribeButton.currentlyOn {
             subscribeButton.currentlyOn = true
             onSubscribe?()
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.subscribeRequestedFromCell, object: self)
+            NotificationCenter.default.post(name: Constants.Notifications.subscribeRequestedFromCell, object: self)
         }
     }
 
@@ -142,13 +151,5 @@ class LargeListCell: ThemeableCollectionCell {
     func updateSize() {
         podcastTitle.updateNumberOfLines(regular: 1, accessibility: 2)
         podcastAuthor.updateNumberOfLines(regular: 1, accessibility: 2)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 }

@@ -10,11 +10,14 @@ public class CacheServerHandler {
 
     private let colorsUrlsCache: URLCache
 
-    private lazy var episodeInfoHandler = ShowInfoDataRetriever()
+    private let tokenHelper: TokenHelper
 
-    private let tokenHelper = TokenHelper.shared
+    public convenience init() {
+        self.init(tokenHelper: TokenHelper.shared)
+    }
 
-    public init() {
+    init(tokenHelper: TokenHelper) {
+        self.tokenHelper = tokenHelper
         colorsUrlsCache = URLCache(memoryCapacity: 400.kilobytes, diskCapacity: 5.megabytes, diskPath: "colors")
     }
 
@@ -23,6 +26,7 @@ public class CacheServerHandler {
     public func loadPodcastColors(podcastUuid: String, allowCachedVersion: Bool, completion: @escaping ((String?, String?, String?) -> Void)) {
         let url = ServerHelper.colorUrl(podcastUuid: podcastUuid)
         var request = URLRequest(url: url)
+        request.addUserAgent()
         if !allowCachedVersion {
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         }
@@ -65,7 +69,7 @@ public class CacheServerHandler {
     // MARK: - Podcast Info
 
     public func loadPodcastInfo(podcastUuid: String, completion: @escaping (([String: Any]?, String?) -> Void)) {
-        let url = urlForPodcast(uuid: podcastUuid)
+        let url = url(forPodcastUuid: podcastUuid)
         var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: CacheServerHandler.defaultTimeout)
         request.addLocalizationHeaders()
 
@@ -86,24 +90,8 @@ public class CacheServerHandler {
         }
     }
 
-    public func loadEpisodeUrl(episodeUuid: String, podcastUuid: String, completion: @escaping ((String?) -> Void)) {
-        let url = ServerHelper.asUrl(ServerConstants.Urls.cache() + "mobile/episode/url/\(podcastUuid)/\(episodeUuid)")
-        var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: CacheServerHandler.defaultTimeout)
-        request.addLocalizationHeaders()
-
-        tokenHelper.callSecureUrl(request: request) { response, data, _ in
-            if response?.statusCode == ServerConstants.HttpConstants.ok, let data, let url = String(data: data, encoding: .utf8) {
-                completion(url)
-
-                return
-            }
-
-            completion(nil)
-        }
-    }
-
     public func loadPodcastIfModified(podcast: Podcast, completion: @escaping (([String: Any]?, String?) -> Void)) {
-        let url = urlForPodcast(uuid: podcast.uuid)
+        let url = url(forPodcastUuid: podcast.uuid)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringCacheData, timeoutInterval: CacheServerHandler.defaultTimeout)
         if let lastUpdated = podcast.lastUpdatedAt, podcast.isSubscribed() {
             request.setValue(lastUpdated, forHTTPHeaderField: ServerConstants.HttpHeaders.ifModifiedSince)
@@ -174,23 +162,41 @@ public class CacheServerHandler {
         }
     }
 
-    // MARK: - Helper Methods
+    // MARK: - Bookmark Enrichment
 
-    private func urlForPodcast(uuid: String) -> URL {
-        ServerHelper.asUrl("\(ServerConstants.Urls.cache())mobile/podcast/full/\(uuid)")
+    private struct BookmarkEnrichRequest: Encodable {
+        let transcriptSnippet: String
+
+        enum CodingKeys: String, CodingKey {
+            case transcriptSnippet = "transcript_snippet"
+        }
     }
 
-    private func topLevelValue<T>(data: Data?, name: String, ofType: T.Type) -> T? {
-        guard let data else { return nil }
+    public struct BookmarkEnrichResponse: Decodable {
+        public let title: String?
+        public let summary: String?
+        public let error: String?
+    }
 
-        do {
-            let json = try JSONSerialization.jsonObject(with: data, options: [])
-            if let jsonDict = json as? [String: Any], let value = jsonDict[name] as? T {
-                return value
-            }
-        } catch {}
+    /// Generates a title and summary for a bookmark from the transcript text surrounding its position.
+    public func enrichBookmark(transcriptSnippet: String) async throws -> BookmarkEnrichResponse {
+        let url = ServerHelper.asUrl(ServerConstants.Urls.cache() + "mobile/bookmark/enrich")
+        guard let request = ServerHelper.createJsonRequest(url: url, params: BookmarkEnrichRequest(transcriptSnippet: transcriptSnippet), timeout: CacheServerHandler.defaultTimeout, cachePolicy: .useProtocolCachePolicy) else {
+            throw APIError.UNKNOWN
+        }
 
-        return nil
+        let (response, data) = try await tokenHelper.callSecureUrl(request: request)
+        guard response?.statusCode == ServerConstants.HttpConstants.ok, let data else {
+            throw APIError.UNKNOWN
+        }
+
+        return try JSONDecoder().decode(BookmarkEnrichResponse.self, from: data)
+    }
+
+    // MARK: - Helper Methods
+
+    private func url(forPodcastUuid uuid: String) -> URL {
+        ServerHelper.asUrl("\(ServerConstants.Urls.cache())mobile/podcast/full/\(uuid)")
     }
 
     private func asJson(data: Data?) -> [String: Any]? {

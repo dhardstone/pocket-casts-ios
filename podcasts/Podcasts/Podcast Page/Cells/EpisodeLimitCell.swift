@@ -5,13 +5,15 @@ class EpisodeLimitCell: ThemeableCell {
 
     @IBOutlet var bottomDividerHeight: NSLayoutConstraint! {
         didSet {
-            bottomDividerHeight.constant = 1.0 / UIScreen.main.scale
+            applyHairlineWidth(to: bottomDividerHeight)
         }
     }
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        style = .primaryUi04
+        MainActor.assumeIsolated {
+            style = .primaryUi04
+        }
     }
 
     override func setSelected(_ selected: Bool, animated: Bool) {}

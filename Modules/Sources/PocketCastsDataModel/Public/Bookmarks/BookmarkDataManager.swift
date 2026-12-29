@@ -3,9 +3,9 @@ import Foundation
 
 public struct BookmarkDataManager {
     static let tableName = "Bookmark"
-    private let dbQueue: PCDBQueue
+    private let dbQueue: GRDBQueue
 
-    init(dbQueue: PCDBQueue) {
+    init(dbQueue: GRDBQueue) {
         self.dbQueue = dbQueue
     }
 
@@ -25,7 +25,20 @@ public struct BookmarkDataManager {
     ///   - time: The playback time for the bookmark
     ///   - transcription: A transcription of the clip if available
     @discardableResult
-    public func add(uuid: String? = nil, episodeUuid: String, podcastUuid: String?, title: String, time: TimeInterval, dateCreated: Date = Date(), syncStatus: SyncStatus = .notSynced) -> String? {
+    public func add(
+        uuid: String? = nil,
+        episodeUuid: String,
+        podcastUuid: String?,
+        title: String,
+        time: TimeInterval,
+        dateCreated: Date = Date(),
+        passage: String? = nil,
+        passageLocation: Int? = nil,
+        passageModified: Date? = nil,
+        referenceTime: TimeInterval? = nil,
+        referenceTimeModified: Date? = nil,
+        syncStatus: SyncStatus = .notSynced
+    ) -> String? {
         var bookmarkUuid: String? = nil
 
         dbQueue.write { db in
@@ -36,10 +49,14 @@ public struct BookmarkDataManager {
                 let columns: [Column] = [
                     .uuid, .title, .time,
                     .createdDate, .titleModifiedDate,
-                    .episode, .podcast, .syncStatus
+                    .episode, .podcast, .syncStatus,
+                    .passage, .passageLocation, .passageModifiedDate,
+                    .referenceTime, .referenceTimeModifiedDate
                 ]
 
-                let values: [Any?] = [uuid, title, time, created, created, episodeUuid, podcastUuid, syncStatus.rawValue]
+                let values: [Any?] = [uuid, title, time, created, created, episodeUuid, podcastUuid, syncStatus.rawValue,
+                                      passage, passageLocation, passageModified?.timeIntervalSince1970,
+                                      referenceTime, referenceTimeModified?.timeIntervalSince1970]
 
                 try db.insert(into: Self.tableName, columns: columns.map { $0.rawValue }, values: values)
 
@@ -53,24 +70,56 @@ public struct BookmarkDataManager {
     }
 
     // MARK: - Updating
-    @discardableResult
-    public func update(bookmark: Bookmark, title: String, time: TimeInterval? = nil, created: Date? = nil, modified: Date? = Date(), syncStatus: SyncStatus = .notSynced) async -> Bool {
-        let updateColumns = [
-            "\(Column.title) = ?",
-            time.map { _ in "\(Column.time) = ?" },
-            created.map { _ in "\(Column.createdDate) = ?" },
-            "\(Column.titleModifiedDate) = ?",
-            "\(Column.syncStatus) = ?",
-        ].compactMap { $0 }
 
-        let values: [Any?] = [
-            title,
-            time,
-            created,
-            modified ?? Date(),
-            syncStatus.rawValue,
-            bookmark.uuid
-        ]
+    /// Updates a bookmark. Fields group together for syncing: the title is written along with its
+    /// modified date, the passage and its location along with `passageModified`, and the reference
+    /// time along with `referenceTimeModified`. A group whose value is nil is left untouched.
+    @discardableResult
+    public func update(
+        bookmark: Bookmark,
+        title: String? = nil,
+        time: TimeInterval? = nil,
+        created: Date? = nil,
+        modified: Date? = Date(),
+        passage: String? = nil,
+        passageLocation: Int? = nil,
+        passageModified: Date? = nil,
+        referenceTime: TimeInterval? = nil,
+        referenceTimeModified: Date? = nil,
+        syncStatus: SyncStatus = .notSynced
+    ) async -> Bool {
+        var updateColumns = [String]()
+        var values = [Any?]()
+
+        if let title {
+            updateColumns.append(contentsOf: ["\(Column.title) = ?", "\(Column.titleModifiedDate) = ?"])
+            values.append(contentsOf: [title, modified ?? Date()])
+        }
+
+        if let time {
+            updateColumns.append("\(Column.time) = ?")
+            values.append(time)
+        }
+
+        if let created {
+            updateColumns.append("\(Column.createdDate) = ?")
+            values.append(created)
+        }
+
+        if let passageModified {
+            updateColumns.append(contentsOf: ["\(Column.passage) = ?", "\(Column.passageLocation) = ?", "\(Column.passageModifiedDate) = ?"])
+            values.append(contentsOf: [passage as Any?, passageLocation as Any?, passageModified])
+        }
+
+        if let referenceTimeModified {
+            updateColumns.append(contentsOf: ["\(Column.referenceTime) = ?", "\(Column.referenceTimeModifiedDate) = ?"])
+            values.append(contentsOf: [referenceTime as Any?, referenceTimeModified])
+        }
+
+        updateColumns.append("\(Column.syncStatus) = ?")
+        values.append(syncStatus.rawValue)
+
+        values.append(bookmark.uuid)
 
         let query = """
                 UPDATE \(Self.tableName)
@@ -79,15 +128,7 @@ public struct BookmarkDataManager {
                 LIMIT 1
                 """
 
-        let result = await dbQueue.executeUpdate(query, values: values.compactMap { $0 })
-
-        switch result {
-        case .success:
-            return true
-        case .failure(let failure):
-            FileLog.shared.addMessage("BookmarkManager.update failed: \(failure)")
-            return false
-        }
+        return executeUpdate(query, values: values.databaseValues, context: "update")
     }
 
     // MARK: - Retrieving
@@ -133,7 +174,6 @@ public struct BookmarkDataManager {
         dbQueue.read { db in
             do {
                 let resultSet = try db.executeQuery(query, values: [episodeUuid])
-                defer { resultSet.close() }
                 if resultSet.next() {
                     count = resultSet.long(forColumnIndex: 0)
                 }
@@ -159,14 +199,7 @@ public struct BookmarkDataManager {
         SET \(Column.syncStatus) = ?
         """
 
-        let result = await dbQueue.executeUpdate(query, values: [SyncStatus.synced.rawValue])
-        switch result {
-        case .success:
-            return true
-        case .failure(let error):
-            FileLog.shared.addMessage("BookmarkManager.markAllBookmarksAsSynced failed: \(error)")
-            return false
-        }
+        return executeUpdate(query, values: [SyncStatus.synced.rawValue], context: "markAllBookmarksAsSynced")
     }
 
     // MARK: - Deleting
@@ -183,38 +216,33 @@ public struct BookmarkDataManager {
         LIMIT \(uuids.count)
         """
 
-        let result = await dbQueue.executeUpdate(query, values: [Date(), syncStatus.rawValue])
-
-        switch result {
-        case .success:
-            return true
-        case .failure(let error):
-            FileLog.shared.addMessage("BookmarkManager.remove failed: \(error)")
-            return false
-        }
+        return executeUpdate(query, values: [Date(), syncStatus.rawValue], context: "remove")
     }
 
     /// Permanently removes the bookmarks from the database
     @discardableResult
     public func permanentlyDelete(bookmarks: [Bookmark]) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let uuids = bookmarks.map { "'\($0.uuid)'" }.joined(separator: ",")
+        let uuids = bookmarks.map { "'\($0.uuid)'" }.joined(separator: ",")
 
-            let query = """
-            DELETE FROM \(Self.tableName)
-            WHERE \(Column.uuid) IN (\(uuids))
-            """
+        let query = """
+        DELETE FROM \(Self.tableName)
+        WHERE \(Column.uuid) IN (\(uuids))
+        """
 
-            dbQueue.write { db in
-                do {
-                    try db.executeUpdate(query, values: nil)
-                    continuation.resume(returning: true)
-                } catch {
-                    FileLog.shared.addMessage("BookmarkManager.remove failed: \(error)")
-                    continuation.resume(returning: false)
-                }
+        return executeUpdate(query, values: nil, context: "permanentlyDelete")
+    }
+
+    private func executeUpdate(_ query: String, values: [Any]?, context: String) -> Bool {
+        var success = false
+        dbQueue.write { db in
+            do {
+                try db.executeUpdate(query, values: values)
+                success = true
+            } catch {
+                FileLog.shared.addMessage("BookmarkManager.\(context) failed: \(error)")
             }
         }
+        return success
     }
 
     // MARK: - Sortings
@@ -244,10 +272,15 @@ public struct BookmarkDataManager {
         case podcast = "podcast_uuid"
         case time
         case deleted
+        case passage
+        case passageLocation = "passage_location"
+        case referenceTime = "reference_time"
 
         // For Syncing
         case titleModifiedDate = "title_modified_date"
         case deletedModifiedDate = "deleted_modified_date"
+        case passageModifiedDate = "passage_modified_date"
+        case referenceTimeModifiedDate = "reference_time_modified_date"
         case syncStatus = "sync_status"
 
         var description: String { rawValue }
@@ -284,7 +317,6 @@ private extension BookmarkDataManager {
                 """
 
                 let resultSet = try db.executeQuery(query, values: values)
-                defer { resultSet.close() }
 
                 while resultSet.next() {
                     if let bookmark = Bookmark(from: resultSet) {
@@ -343,6 +375,11 @@ private extension Bookmark {
         let titleModified = resultSet.date(for: .titleModifiedDate)
         let deletedModified = resultSet.date(for: .deletedModifiedDate)
         let deleted = resultSet.bool(for: .deleted) ?? false
+        let passage = resultSet.string(for: .passage)
+        let passageLocation = resultSet.optionalInt(for: .passageLocation)
+        let referenceTime = resultSet.optionalDouble(for: .referenceTime)
+        let passageModified = resultSet.date(for: .passageModifiedDate)
+        let referenceTimeModified = resultSet.date(for: .referenceTimeModifiedDate)
 
         self.init(uuid: uuid,
                   title: title,
@@ -350,8 +387,13 @@ private extension Bookmark {
                   created: createdDate,
                   episodeUuid: episode,
                   podcastUuid: podcast,
+                  passage: passage,
+                  passageLocation: passageLocation,
+                  referenceTime: referenceTime,
                   titleModified: titleModified,
                   deletedModified: deletedModified,
+                  passageModified: passageModified,
+                  referenceTimeModified: referenceTimeModified,
                   deleted: deleted)
     }
 }
@@ -369,6 +411,16 @@ private extension PCDBResultSet {
 
     func double(for column: BookmarkDataManager.Column) -> Double? {
         double(forColumn: column.rawValue)
+    }
+
+    /// Unlike `double(for:)`, a NULL column is nil rather than 0.
+    func optionalDouble(for column: BookmarkDataManager.Column) -> Double? {
+        (object(forColumn: column.rawValue) as? NSNumber)?.doubleValue
+    }
+
+    /// A NULL column is nil rather than 0.
+    func optionalInt(for column: BookmarkDataManager.Column) -> Int? {
+        (object(forColumn: column.rawValue) as? NSNumber)?.intValue
     }
 
     func bool(for column: BookmarkDataManager.Column) -> Bool? {

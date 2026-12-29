@@ -1,5 +1,6 @@
 import SwiftUI
 import PocketCastsDataModel
+import CoreMedia
 
 struct MediaTrimBar: View {
     @ObservedObject var clipTime: ClipTime
@@ -12,9 +13,9 @@ struct MediaTrimBar: View {
     private let playbackManager = ClipPlaybackManager.shared
 
     private enum Constants {
-        static var trimBorderColor = Color(hex: "6B6B6B").opacity(0.28)
-        static var borderRadius: CGFloat = 12
-        static var height: CGFloat = 70
+        static let trimBorderColor = Color(hex: "6B6B6B").opacity(0.28)
+        static let borderRadius: CGFloat = 12
+        static let height: CGFloat = 70
     }
 
     init(clipTime: ClipTime, episode: Episode, clipUUID: String, analyticsSource: AnalyticsSource) {
@@ -30,12 +31,10 @@ struct MediaTrimBar: View {
             TrimPlayButton(isPlaying: $isPlaying)
                 .frame(width: Constants.height)
                 .background(Constants.trimBorderColor)
-                .modify { view in
-                    view.clipShape(.rect(topLeadingRadius: Constants.borderRadius,
-                                         bottomLeadingRadius: Constants.borderRadius,
-                                         bottomTrailingRadius: 0,
-                                         topTrailingRadius: 0))
-                }
+                .clipShape(.rect(topLeadingRadius: Constants.borderRadius,
+                                 bottomLeadingRadius: Constants.borderRadius,
+                                 bottomTrailingRadius: 0,
+                                 topTrailingRadius: 0))
                 .onChange(of: isPlaying) { _, isPlaying in
                     if isPlaying {
                         playbackManager.play(episode: episode, clipTime: _clipTime)

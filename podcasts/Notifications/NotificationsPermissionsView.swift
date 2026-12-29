@@ -1,22 +1,61 @@
+import Combine
 import SwiftUI
 import PocketCastsUtils
 import PocketCastsServer
 
 class NotificationsPermissionsViewModel: ObservableObject {
-    @Published var newsletterOptIn: Bool = true
+    @Published private(set) var newsletterOptIn: Bool
     @Published var notificationsOptIn: Bool = true
+
+    /// Only ask to subscribe when there's an account to attach the newsletter to.
+    let showNewsletterOptIn = SyncManager.isUserLoggedIn()
+
+    /// A new account is offered the newsletter ticked. An account that already existed has its
+    /// own setting, so the screen shows that and leaves it alone unless the user changes it here.
+    private let isNewAccount: Bool
+    private var didChangeNewsletterOptIn = false
+    private var syncObserver: AnyCancellable?
+
+    init(isNewAccount: Bool = false) {
+        self.isNewAccount = isNewAccount
+        newsletterOptIn = isNewAccount || ServerSettings.marketingOptIn()
+
+        guard !isNewAccount else { return }
+
+        // The account's setting arrives with the first sync, which can finish after this screen is shown.
+        syncObserver = NotificationCenter.default.publisher(for: ServerNotifications.syncCompleted)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.showSyncedNewsletterOptIn()
+            }
+    }
 
     func setupPermissions() async {
         let coordinator = NotificationsCoordinator.shared
         await coordinator.requestAndSetupInitialPermissions()
     }
 
-    func saveNewsletterOptIn() {
-        ServerSettings.setMarketingOptIn(newsletterOptIn)
+    func toggleNewsletterOptIn() {
+        newsletterOptIn.toggle()
+        didChangeNewsletterOptIn = true
     }
 
-    func trackNewsletterOptIn() {
+    /// Whether Save Preferences has a newsletter choice to store.
+    var shouldSaveNewsletterOptIn: Bool {
+        isNewAccount || didChangeNewsletterOptIn
+    }
+
+    func saveNewsletterOptIn() {
+        guard shouldSaveNewsletterOptIn else { return }
+
+        ServerSettings.setMarketingOptIn(newsletterOptIn)
         Analytics.track(.newsletterOptInChanged, properties: ["enabled": newsletterOptIn, "source": "notifications_permissions"])
+    }
+
+    func showSyncedNewsletterOptIn() {
+        guard !isNewAccount, !didChangeNewsletterOptIn else { return }
+
+        newsletterOptIn = ServerSettings.marketingOptIn()
     }
 
     enum NotificationOption: CaseIterable {
@@ -53,15 +92,15 @@ class NotificationsPermissionsViewModel: ObservableObject {
         func toggle(_ viewModel: NotificationsPermissionsViewModel) {
             switch self {
             case .newsletter:
-                viewModel.newsletterOptIn.toggle()
+                viewModel.toggleNewsletterOptIn()
             case .notifications:
                 viewModel.notificationsOptIn.toggle()
             }
         }
     }
 
-    static func makeController() -> UIViewController {
-        let viewModel = NotificationsPermissionsViewModel()
+    static func makeController(isNewAccount: Bool) -> UIViewController {
+        let viewModel = NotificationsPermissionsViewModel(isNewAccount: isNewAccount)
 
         let view = NotificationsPermissionsView(viewModel: viewModel)
         let controller = UIHostingController(rootView: view.setupDefaultEnvironment())
@@ -92,7 +131,8 @@ struct NotificationsPermissionsView: View {
                 .buttonStyle(
                     SelectCircleButtonStyle(selected: .constant(option.isSelected(viewModel)))
                 )
-                .environmentObject(Theme.sharedTheme)
+                .environmentObject(Theme.shared)
+                .accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text(option.title)
                         .font(style: .subheadline, weight: .medium)
@@ -105,29 +145,22 @@ struct NotificationsPermissionsView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(option.isSelected(viewModel) ? .isSelected : [])
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        GeometryReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    if FeatureFlag.newOnboardingAccountCreation.enabled {
-                        Spacer()
-                            .frame(maxHeight: 136)
-                    } else {
-                        Button(action: {
-                            Analytics.track(.notificationsPermissionsNotNowTapped)
-                            dismissAction()
-                        }) {
-                            HStack {
-                                Spacer()
-                                Text(L10n.eoyNotNow)
-                                    .foregroundStyle(theme.primaryInteractive01)
-                                    .font(.body.weight(.medium))
-                            }
-                        }
+                    Spacer()
+                        .frame(maxHeight: 136)
+                    ViewThatFits(in: .vertical) {
+                        Image("notifications_permissions_banner")
+                        Image("notifications_permissions_banner")
+                            .resizable()
+                            .scaledToFit()
                     }
-                    Image("notifications_permissions_banner")
+                    .frame(maxHeight: proxy.size.height * 0.42)
                     Spacer().frame(height: 24)
                     Text(L10n.notificationsPermissionsTitle)
                         .textStyle(PrimaryText())
@@ -139,25 +172,27 @@ struct NotificationsPermissionsView: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    if FeatureFlag.newOnboardingAccountCreation.enabled {
-                        VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if viewModel.showNewsletterOptIn {
                             optionRow(for: .newsletter)
-                            optionRow(for: .notifications)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 34)
-                        .padding(.horizontal, 4)
+                        optionRow(for: .notifications)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 34)
+                    .padding(.horizontal, 4)
                     Spacer()
-                    Rectangle().fill(.clear).frame(height: 44)
                 }
                 .padding(.horizontal, 16)
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             ZStack {
                 Button(action: {
                     Analytics.track(.notificationsPermissionsAllowTapped)
-                    viewModel.saveNewsletterOptIn()
-                    viewModel.trackNewsletterOptIn()
+                    if viewModel.showNewsletterOptIn {
+                        viewModel.saveNewsletterOptIn()
+                    }
                     Task {
                         if viewModel.notificationsOptIn {
                             await viewModel.setupPermissions()
@@ -165,7 +200,7 @@ struct NotificationsPermissionsView: View {
                         dismissAction()
                     }
                 }) {
-                    Text(FeatureFlag.newOnboardingAccountCreation.enabled ? L10n.notificationsPermissionsSavePreferences : L10n.notificationsPermissionsAction)
+                    Text(L10n.notificationsPermissionsSavePreferences)
                         .textStyle(RoundedButton())
                 }
             }

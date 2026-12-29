@@ -11,6 +11,7 @@ extension PlaylistDetailViewController: UITableViewDataSource {
         tableView.register(DummyEmptyCell.self, forCellReuseIdentifier: DummyEmptyCell.reuseIdentifier)
         tableView.register(PlaylistHeaderViewCell.self, forCellReuseIdentifier: PlaylistHeaderViewCell.reuseIdentifier)
         tableView.register(PlaylistArchiveViewCell.self, forCellReuseIdentifier: PlaylistArchiveViewCell.reuseIdentifier)
+        tableView.register(PlaylistLoadingCell.self, forCellReuseIdentifier: PlaylistLoadingCell.reuseIdentifier)
     }
 
     func registerLongPress() {
@@ -92,7 +93,9 @@ extension PlaylistDetailViewController: UITableViewDataSource {
                 return UITableViewCell()
             }
 
-            if itemAtRow is NoSearchResultsPlaceholder {
+            if itemAtRow is PlaylistLoadingPlaceholder {
+                return tableView.dequeueReusableCell(withIdentifier: PlaylistLoadingCell.reuseIdentifier, for: indexPath)
+            } else if itemAtRow is NoSearchResultsPlaceholder {
                 return configuredEmptyCell(
                     for: tableView,
                     at: indexPath,
@@ -117,7 +120,6 @@ extension PlaylistDetailViewController: UITableViewDataSource {
             let cell = tableView.dequeueReusableCell(withIdentifier: Self.cellIdentifier, for: indexPath) as! EpisodeCell
             cell.episodeImageLeadConstraint.constant = 16.0
             cell.playlist = .filter(uuid: viewModel.playlist.uuid)
-            cell.delegate = self
             if let listEpisode = itemAtRow as? ListEpisode {
                 cell.populateFrom(episode: listEpisode.episode, tintColor: nil, playlistUuid: viewModel.playlist.uuid)
                 cell.shouldShowSelect = isMultiSelectEnabled
@@ -161,6 +163,23 @@ extension PlaylistDetailViewController: UITableViewDelegate {
             return viewModel.archivedEpisodesCount == 0 ? 1 : 49.0
         }
         return UITableView.automaticDimension
+    }
+
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        switch sectionModel(at: indexPath.section) {
+        case .header:
+            return measuredHeaderHeight ?? PlaylistHeaderViewCell.minimumHeight
+        case .archive:
+            return self.tableView(tableView, heightForRowAt: indexPath)
+        case .episodes, .none:
+            return tableView.estimatedRowHeight
+        }
+    }
+
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if cell is PlaylistHeaderViewCell {
+            measuredHeaderHeight = cell.bounds.height
+        }
     }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
@@ -219,7 +238,7 @@ extension PlaylistDetailViewController: UITableViewDelegate {
                 selectedEpisodes.append(listEpisode)
                 // the cell below is optional because cellForRow only returns a cell if it's visible, and we don't need to tick cells that don't exist
                 if let cell = tableView.cellForRow(at: indexPath) as? EpisodeCell? {
-                    cell?.showTick = true
+                    cell?.setShowTick(true, animated: true)
                 }
             }
         } else {
@@ -234,7 +253,7 @@ extension PlaylistDetailViewController: UITableViewDelegate {
                     self.viewModel.remove(episode: episodeUuid, at: indexPath.row)
                 }
                 BottomSheetSwiftUIWrapper.present(
-                    view.environmentObject(Theme.sharedTheme),
+                    view.environmentObject(Theme.shared),
                     autoSize: true,
                     showingGrabber: true,
                     in: self
@@ -254,7 +273,7 @@ extension PlaylistDetailViewController: UITableViewDelegate {
         if let listEpisode = viewModel.episodes[safe: indexPath.row], let index = selectedEpisodes.firstIndex(of: listEpisode) {
             selectedEpisodes.remove(at: index)
             if let cell = tableView.cellForRow(at: indexPath) as? EpisodeCell {
-                cell.showTick = false
+                cell.setShowTick(false, animated: true)
             }
         }
     }
@@ -271,8 +290,8 @@ extension PlaylistDetailViewController: UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
         if sectionModel(at: indexPath.section) != .episodes { return }
-        isMultiSelectEnabled = true
         multiSelectGestureInProgress = true
+        isMultiSelectEnabled = true
     }
 
     func tableViewDidEndMultipleSelectionInteraction(_ tableView: UITableView) {
@@ -285,8 +304,11 @@ private extension PlaylistDetailViewController {
         viewModel.dataSource[safe: index]?.model
     }
 
-    var searchHeaderSection: PlaylistDetailViewModel.Section {
-        viewModel.isManualPlaylist ? .archive : .episodes
+    var searchHeaderSection: PlaylistDetailViewModel.Section? {
+        if viewModel.firstTimeLoading {
+            return nil
+        }
+        return viewModel.isManualPlaylist ? .archive : .episodes
     }
 }
 
@@ -308,4 +330,28 @@ fileprivate class DummyEmptyCell: ThemeableCell {
     override func setSelected(_ selected: Bool, animated: Bool) {}
     override func setHighlighted(_ highlighted: Bool, animated: Bool) {}
     override func setEditing(_ editing: Bool, animated: Bool) {}
+}
+
+fileprivate class PlaylistLoadingCell: ThemeableCell {
+    static let reuseIdentifier = "PlaylistLoadingCell"
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        backgroundColor = .clear
+        contentConfiguration = UIHostingConfiguration {
+            ProgressView()
+                .tint(Color(uiColor: ThemeColor.primaryText02()))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+        }
+        .background(.clear)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setSelected(_ selected: Bool, animated: Bool) {}
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {}
 }

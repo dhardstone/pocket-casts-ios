@@ -34,8 +34,11 @@ private struct NowPlayingRowLabel: View {
     private var thumbnail: some View {
         if let uuid = model.podcastUuid {
             PodcastImage(uuid: uuid, size: .page)
+        } else if model.episode is UserEpisode {
+            EpisodeArtworkView(episode: model.episode, size: .page, showEpisodeNotesImage: false)
         } else {
             Image(ImageResource.pcLogo)
+                .accessibilityHidden(true)
         }
     }
 
@@ -60,6 +63,7 @@ private struct NowPlayingRowLabel: View {
                     .foregroundColor(isFocused ? .pcTextSecondaryActive : .pcTextSecondary)
                 Spacer()
             }
+            .accessibilityElement(children: .combine)
             Spacer()
         }
         .padding(32)

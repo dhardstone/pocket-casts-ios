@@ -1,4 +1,5 @@
 import PocketCastsServer
+import PocketCastsUtils
 import UIKit
 
 class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayoutDelegate, UICollectionViewDataSource, UICollectionViewDelegate, DiscoverSummaryProtocol, TinyPageControlDelegate {
@@ -17,10 +18,9 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
 
     private var maxCellWidth = 400 as CGFloat
     private var cellHeight: CGFloat {
-        return DiscoverFeaturedView.scaledHeight
+        return DiscoverFeaturedView.scaledHeight()
     }
 
-    private let cellSpacing = 0 as CGFloat
     private var listType: String = ""
     private var lastLayedOutWidth = 0 as CGFloat
     private let maxFeaturedItems = 5
@@ -29,11 +29,17 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
 
     private weak var delegate: DiscoverDelegate?
     private var category: DiscoverCategory?
+
+    var serverHandler: DiscoverServerHandling = DiscoverServerHandler.shared
     @IBOutlet var featuredCollectionViewHeight: NSLayoutConstraint!
     @IBOutlet var dividerHeightConstraint: NSLayoutConstraint! {
         didSet {
-            dividerHeightConstraint.constant = (1 / UIScreen.main.scale)
+            applyHairlineWidth(to: dividerHeightConstraint)
         }
+    }
+
+    private var horizontalSafeAreaInsets: UIEdgeInsets {
+        UIEdgeInsets(top: 0, left: view.safeAreaInsets.left, bottom: 0, right: view.safeAreaInsets.right)
     }
 
     // MARK: - View Methods
@@ -41,9 +47,14 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
     override func viewDidLoad() {
         super.viewDidLoad()
 
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: FeaturedSummaryViewController, _) in
+            controller.updateSize()
+        }
+
         (view as? ThemeableView)?.style = .primaryUi02
 
         featuredCollectionView.register(UINib(nibName: "FeaturedCollectionViewCell", bundle: nil), forCellWithReuseIdentifier: FeaturedSummaryViewController.cellId)
+        featuredCollectionView.contentInsetAdjustmentBehavior = .never
 
         let gridLayout = featuredCollectionView.collectionViewLayout as! GridLayout
 
@@ -67,6 +78,15 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
             featuredCollectionView.reloadData()
 
             updatePageCount()
+        }
+    }
+
+    /// The safe area also changes vertically as the row scrolls under the bars, so the visible cells follow the horizontal insets without a reload.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+
+        for case let cell as FeaturedCollectionViewCell in featuredCollectionView.visibleCells {
+            cell.featuredView.contentInsets = horizontalSafeAreaInsets
         }
     }
 
@@ -102,6 +122,8 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: FeaturedSummaryViewController.cellId, for: indexPath) as! FeaturedCollectionViewCell
 
+        cell.featuredView.contentInsets = horizontalSafeAreaInsets
+
         let podcast = podcasts[indexPath.row]
         if let delegate {
             cell.populateFrom(podcast, isSubscribed: delegate.isSubscribed(podcast: podcast), listName: listType, isSponsored: sponsoredPodcasts.contains(podcast))
@@ -114,7 +136,7 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
         }
 
         if let uuid = podcast.uuid {
-            ColorManager.darkThemeTintColorForPodcastUuid(uuid, completion: { (color: UIColor) in
+            ColorManager.darkThemeTintColor(forPodcastUuid: uuid, completion: { (color: UIColor) in
                 DispatchQueue.main.async {
                     cell.setPodcastColor(color)
                 }
@@ -185,7 +207,7 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
         var sponsoredPodcastsToAdd: [Int: DiscoverPodcast] = [:]
 
         dispatchGroup.enter()
-        DiscoverServerHandler.shared.discoverPodcastList(source: source, authenticated: item.authenticated, completion: { podcastList in
+        serverHandler.discoverPodcastList(source: source, authenticated: item.authenticated, completion: { podcastList in
             guard let discoverPodcast = podcastList?.podcasts else { return }
 
             podcastsToShow = discoverPodcast
@@ -197,7 +219,7 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
             for sponsored in sponsoredPodcasts {
                 if let source = sponsored.source, let position = sponsored.position {
                     dispatchGroup.enter()
-                    DiscoverServerHandler.shared.discoverPodcastCollection(source: source, authenticated: item.authenticated, completion: { [weak self] podcastList in
+                    serverHandler.discoverPodcastCollection(source: source, authenticated: item.authenticated, completion: { [weak self] podcastList in
                         guard let podcastList, let discoverPodcast = podcastList.podcasts?.first else { return }
 
                         sponsoredPodcastsToAdd[position] = discoverPodcast
@@ -271,12 +293,43 @@ class FeaturedSummaryViewController: SimpleNotificationsViewController, GridLayo
         lastLayedOutWidth = 0
         featuredCollectionViewHeight.constant = cellHeight
     }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
-        }
-    }
 }
+
+#if DEBUG
+
+import SwiftUI
+
+#Preview("Featured carousel") {
+    let section = FeaturedSummaryViewController()
+    section.serverHandler = PreviewDiscoverServerHandler(
+        podcastList: DiscoverPreviewData.podcastList(title: "Featured", podcasts: DiscoverPreviewData.podcasts(5))
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(.featuredSummary, title: "Featured")
+    )
+}
+
+#Preview("Featured carousel · sponsored slot") {
+    let sponsoredSource = "https://lists.pocketcasts.com/preview-sponsored.json"
+    let section = FeaturedSummaryViewController()
+    section.serverHandler = PreviewDiscoverServerHandler(
+        podcastList: DiscoverPreviewData.podcastList(title: "Featured", podcasts: DiscoverPreviewData.podcasts(5)),
+        collectionsBySource: [
+            sponsoredSource: DiscoverPreviewData.podcastCollection(
+                title: "Paid placement",
+                podcasts: [DiscoverPreviewData.podcast(at: 9)]
+            )
+        ]
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(
+            .featuredSummary,
+            title: "Featured",
+            sponsoredPodcasts: [DiscoverPreviewData.sponsoredPodcast(position: 1, source: sponsoredSource)]
+        )
+    )
+}
+
+#endif

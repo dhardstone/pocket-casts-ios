@@ -1,6 +1,7 @@
 import PocketCastsServer
 import UIKit
 
+@MainActor
 protocol ForgotPasswordDelegate: AnyObject {
     func handlePasswordResetSuccess()
 }
@@ -64,7 +65,9 @@ class ForgotPasswordViewController: PCViewController, UITextFieldDelegate {
 
         title = L10n.profileResetPassword
         resetPasswordBtn.isEnabled = false
-        navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(named: "nav-back"), style: .done, target: self, action: #selector(closeTapped))
+        let backButton = UIBarButtonItem(image: UIImage(named: "nav-back"), style: .plain, target: self, action: #selector(closeTapped))
+        backButton.accessibilityLabel = L10n.back
+        navigationItem.leftBarButtonItem = backButton
         Analytics.track(.forgotPasswordShown)
     }
 
@@ -165,11 +168,11 @@ class ForgotPasswordViewController: PCViewController, UITextFieldDelegate {
     // MARK: - UITextFieldDelegate
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidStart)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidStart, object: nil)
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidEnd)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidEnd, object: nil)
     }
 
     // MARK: - Orientation

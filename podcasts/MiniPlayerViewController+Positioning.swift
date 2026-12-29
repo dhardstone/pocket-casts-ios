@@ -1,17 +1,18 @@
 import Foundation
 import PocketCastsUtils
+import UIKit
 
 extension MiniPlayerViewController {
     /// - parameter isTransient: If enabled, hiding temporarily with an intention to
     /// quickly show it again later.
     func hideMiniPlayer(_ animated: Bool, isTransient: Bool = false) {
         if LiquidGlass.isEnabled, #available(iOS 26, *) {
-            guard let tabBarController = parent as? UITabBarController, tabBarController.bottomAccessory != nil else { return }
+            guard let tabBarController = hostTabBarController, tabBarController.bottomAccessory != nil else { return }
             tabBarController.setBottomAccessory(nil, animated: animated)
             if !isTransient {
                 tabBarController.tabBarMinimizeBehavior = .never
             }
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.miniPlayerDidDisappear)
+            NotificationCenter.default.post(name: Constants.Notifications.miniPlayerDidDisappear, object: nil)
             return
         }
 
@@ -22,26 +23,39 @@ extension MiniPlayerViewController {
             UIView.animate(withDuration: Constants.Animation.defaultAnimationTime, animations: { () in
                 self.moveToHiddenBottomPosition()
             }, completion: { _ in
-                NotificationCenter.postOnMainThread(notification: Constants.Notifications.miniPlayerDidDisappear)
+                NotificationCenter.default.post(name: Constants.Notifications.miniPlayerDidDisappear, object: nil)
                 self.view.isHidden = true
             })
         } else {
             moveToHiddenBottomPosition()
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.miniPlayerDidDisappear)
+            NotificationCenter.default.post(name: Constants.Notifications.miniPlayerDidDisappear, object: nil)
             view.isHidden = true
+        }
+    }
+
+    /// Hides the mini player for as long as a screen keeps the tab bar hidden, then shows it again.
+    func setHiddenWithTabBar(_ hidden: Bool, animated: Bool) {
+        isHiddenWithTabBar = hidden
+        if hidden {
+            hideMiniPlayer(animated, isTransient: true)
+        } else {
+            showMiniPlayer()
         }
     }
 
     func showMiniPlayer() {
         // only show if something is playing
-        if PlaybackManager.shared.currentEpisode() == nil { return }
+        if PlaybackManager.shared.currentEpisode == nil { return }
+
+        // a screen that hid the tab bar (e.g. for multi-select) shows the mini player again when it's done
+        if isHiddenWithTabBar { return }
 
         if LiquidGlass.isEnabled, #available(iOS 26.0, *) {
-            guard let tabBarController = parent as? UITabBarController, tabBarController.bottomAccessory == nil else { return }
+            guard let tabBarController = hostTabBarController, tabBarController.bottomAccessory == nil else { return }
             let accessory = UITabAccessory(contentView: view)
             tabBarController.tabBarMinimizeBehavior = Settings.tabBarMinimizingEnabled ? .onScrollDown : .never
             tabBarController.setBottomAccessory(accessory, animated: true)
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.miniPlayerDidAppear)
+            NotificationCenter.default.post(name: Constants.Notifications.miniPlayerDidAppear, object: nil)
             return
         }
 
@@ -55,12 +69,12 @@ extension MiniPlayerViewController {
             self.moveToShownPosition()
         }, completion: { _ in
             self.moveToShownPosition() // call this again in case the animation block wasn't called. It's ok to call this twice
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.miniPlayerDidAppear)
+            NotificationCenter.default.post(name: Constants.Notifications.miniPlayerDidAppear, object: nil)
         })
     }
 
     func openFullScreenPlayer(completion: (() -> Void)? = nil) {
-        guard PlaybackManager.shared.currentEpisode() != nil else { return }
+        guard PlaybackManager.shared.currentEpisode != nil else { return }
 
         if fullScreenPlayer?.presentingViewController != nil || fullScreenPlayer?.isBeingPresented == true { return }
 
@@ -75,17 +89,25 @@ extension MiniPlayerViewController {
 
         fullScreenPlayer.nowPlayingItem.placeholderArtwork = podcastArtwork.imageView?.image
 
+        guard let rootController = SceneHelper.rootViewController(includeTopMost: false) else {
+            return
+        }
+
         playerOpenState = .animating
 
-        presentFromRootController(fullScreenPlayer, animated: true) {
+        // UIKit ignores presentations started from a dismissing controller (e.g. the episode
+        // card dismissing itself when Play is tapped), so present from the root instead.
+        if rootController.presentedViewController != nil {
+            rootController.dismiss(animated: true)
+        }
+
+        rootController.present(fullScreenPlayer, animated: true) {
             self.playerOpenState = .open
             self.rootViewController()?.setNeedsStatusBarAppearanceUpdate()
             self.rootViewController()?.setNeedsUpdateOfHomeIndicatorAutoHidden()
             AnalyticsHelper.nowPlayingOpened()
             Analytics.track(.playerShown)
             completion?()
-        } failure: {
-            self.playerOpenState = .closed
         }
     }
 
@@ -120,7 +142,7 @@ extension MiniPlayerViewController {
     /// so a toggle flip in Appearance takes effect right away while the mini player is showing.
     func applyTabBarMinimizingPreference() {
         guard LiquidGlass.isEnabled, #available(iOS 26.0, *) else { return }
-        guard let tabBarController = parent as? UITabBarController, tabBarController.bottomAccessory != nil else { return }
+        guard let tabBarController = hostTabBarController, tabBarController.bottomAccessory != nil else { return }
         tabBarController.tabBarMinimizeBehavior = Settings.tabBarMinimizingEnabled ? .onScrollDown : .never
     }
 

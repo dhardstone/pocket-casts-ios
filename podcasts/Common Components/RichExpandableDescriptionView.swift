@@ -29,6 +29,8 @@ class RichExpandableLabel: WKWebView {
 
     var heightChanged: ((CGFloat) -> ())?
 
+    var linkColor: UIColor?
+
     init(maxLines: Int = 3, heightChanged: ((CGFloat) -> ())? = nil) {
         self.maxLines = maxLines
         self.heightChanged = heightChanged
@@ -42,10 +44,17 @@ class RichExpandableLabel: WKWebView {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        commonInit()
+        MainActor.assumeIsolated {
+            commonInit()
+        }
     }
 
     private func commonInit() {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: RichExpandableLabel, _) in
+            view.reset()
+            view.setRichText(html: view.originalHTML)
+        }
+
         translatesAutoresizingMaskIntoConstraints = false
         let font = UIFont.preferredFont(forTextStyle: .body)
         let estimatedHeight = Self.estimateHeightFor(maxLines: maxLines, lineHeightMultiple: desiredLinedHeightMultiple, font: font)
@@ -88,20 +97,10 @@ class RichExpandableLabel: WKWebView {
         self.loadHTMLString(styledHTML, baseURL: nil)
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-            super.traitCollectionDidChange(previousTraitCollection)
-
-            // Check if content size category specifically changed
-            if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-                reset()
-                setRichText(html: originalHTML)
-            }
-        }
-
     private func style(html: String) -> String {
         let  backgroundColor: UIColor = ThemeColor.primaryUi02()
         let textColor: UIColor = ThemeColor.primaryText01()
-        let linkColor: UIColor = ThemeColor.primaryIcon01()
+        let linkColor: UIColor = self.linkColor ?? ThemeColor.primaryIcon01()
         let font = UIFont.preferredFont(forTextStyle: .body)
         let styledHTML: String = """
         <html>

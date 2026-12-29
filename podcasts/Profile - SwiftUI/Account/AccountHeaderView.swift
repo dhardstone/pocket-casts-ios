@@ -4,13 +4,15 @@ import PocketCastsServer
 
 struct AccountHeaderView: View {
     @EnvironmentObject var theme: Theme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var viewModel: AccountHeaderViewModel
 
     @State private var showingChampion = false
+    @State private var championSheetHeight: CGFloat?
 
     var body: some View {
         container { _ in
-            VStack(spacing: FeatureFlag.newOnboardingUpgrade.enabled ? 8 : Constants.padding.vertical) {
+            VStack(spacing: 8) {
                 SubscriptionProfileImage(viewModel: viewModel)
                     .frame(width: Constants.imageSize, height: Constants.imageSize)
                 ProfileInfoLabels(profile: viewModel.profile, alignment: .center, spacing: Constants.spacing)
@@ -19,32 +21,42 @@ struct AccountHeaderView: View {
                     SubscriptionBadge(tier: $0.tier)
                 }
                 let (title, label, action) = subscriptionLabels
-                if label == nil, FeatureFlag.newAccountUpgradePromptFlow.enabled || FeatureFlag.newOnboardingUpgrade.enabled {
+                if label == nil {
                     Text(title)
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundColor(theme.primaryText02)
                         .font(size: 11, style: .footnote, weight: .semibold)
                 } else {
                     // Subscription details labels
-                    HStack {
+                    let isStacked = dynamicTypeSize.isAccessibilitySize
+                    let layout = isStacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
+                    layout {
                         Text(title)
                             .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
+                        if !isStacked {
+                            Spacer()
+                        }
                         label
                         .onTapGesture {
                             action?()
                         }
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .multilineTextAlignment(isStacked ? .center : .leading)
                     .foregroundColor(theme.primaryText01)
                     .font(size: 14, style: .subheadline, weight: .medium)
                     .sheet(isPresented: $showingChampion) {
-                        ZStack {
-                            theme.primaryUi01.ignoresSafeArea()
-
+                        ScrollView {
                             ChampionView()
-                                .presentationDetents([.medium])
+                                .onGeometryChange(for: CGFloat.self) { proxy in
+                                    proxy.size.height
+                                } action: { height in
+                                    championSheetHeight = height
+                                }
                         }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .background(theme.primaryUi01.ignoresSafeArea())
+                        .presentationDetents([championSheetHeight.map { .height($0) } ?? .medium])
                     }
                 }
             }
@@ -57,23 +69,20 @@ struct AccountHeaderView: View {
             // Show the free account status and the total listening time the user has
             return (
                 L10n.accountDetailsFreeAccount,
-                (FeatureFlag.newAccountUpgradePromptFlow.enabled || FeatureFlag.newOnboardingUpgrade.enabled) ? nil :
-                viewModel.stats.listeningTime.seconds.localizedTimeDescription.map {
-                    Text(L10n.accountDetailsListenedFor($0))
-                },
+                nil,
                 nil
             )
         case .activeSubscription(_, let frequency, let expirationDate):
             // Show the next billing date, and how often their subscription reviews
             return (
-                L10n.nextPaymentFormat(DateFormatHelper.sharedHelper.longLocalizedFormat(expirationDate)),
+                L10n.nextPaymentFormat(DateFormatHelper.shared.longLocalizedFormat(expirationDate)),
                 frequency.localizedDescription.map { Text($0) },
                 nil
             )
         case .freeTrial(let remaining):
             // Show the time remaining in the free trial and the date it expires
             return (
-                L10n.plusFreeMembershipFormat(DateFormatHelper.sharedHelper.shortTimeRemaining(remaining).localizedCapitalized),
+                L10n.plusFreeMembershipFormat(DateFormatHelper.shared.shortTimeRemaining(remaining).localizedCapitalized),
                 expirationLabel(),
                 nil
             )
@@ -106,7 +115,7 @@ struct AccountHeaderView: View {
 
         // If we're more than the max days (progress >= 1) then show the expiration date
         guard expirationProgress < 1 else {
-            let label = L10n.plusExpirationFormat(DateFormatHelper.sharedHelper.longLocalizedFormat(expirationDate))
+            let label = L10n.plusExpirationFormat(DateFormatHelper.shared.longLocalizedFormat(expirationDate))
             return Text(label)
         }
 
@@ -143,8 +152,6 @@ struct AccountHeaderView: View {
             static let top = 30.0
             static let bottom = 16.0
             static let horizontal = 16.0
-
-            static let vertical = 14.0
         }
     }
 }

@@ -25,7 +25,9 @@ class ThemeableTable: UITableView {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        commonInit()
+        MainActor.assumeIsolated {
+            commonInit()
+        }
     }
 
     func commonInit() {
@@ -39,6 +41,24 @@ class ThemeableTable: UITableView {
 
     @objc private func themeDidChange() {
         updateColor()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        guard safeAreaInsets.left > 0 || safeAreaInsets.right > 0 else { return }
+        let minimumMargin: CGFloat = 20
+        let margin: CGFloat
+        if safeAreaInsets.left == 0 {
+            margin = max(layoutMargins.left, minimumMargin)
+        } else if safeAreaInsets.right == 0 {
+            margin = max(layoutMargins.right, minimumMargin)
+        } else {
+            margin = minimumMargin
+        }
+        let margins = NSDirectionalEdgeInsets(top: 0, leading: margin, bottom: 0, trailing: margin)
+        if directionalLayoutMargins != margins {
+            directionalLayoutMargins = margins
+        }
     }
 
     class func setHeaderFooterTextColor(on headerFooter: UIView) {

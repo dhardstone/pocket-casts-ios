@@ -6,6 +6,11 @@ class ChaptersViewController: PlayerItemViewController {
 
     var numberOfDeselectedChapters = 0
 
+    /// The row whose generated chapter is currently being resolved to a real
+    /// playback position via fingerprinting (shows a spinner). Nil when idle.
+    /// Drives the per-row spinner from `cellForRowAt` so it survives cell reuse.
+    var resolvingIndexPath: IndexPath?
+
     @IBOutlet var chaptersTable: UITableView! {
         didSet {
             registerCells()
@@ -19,21 +24,35 @@ class ChaptersViewController: PlayerItemViewController {
         return header
     }()
 
+    private var tableTopBelowHeader: NSLayoutConstraint?
+    private var tableTopAtEdge: NSLayoutConstraint?
+
     lazy var playbackManager = PlaybackManager.shared
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        chaptersTable.sectionHeaderTopPadding = 0
+        setUpHeader()
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: ChaptersViewController, _) in
+            controller.updateSize()
+        }
     }
 
     override func willBeAddedToPlayer() {
+        if usesLargeScreenStyle {
+            additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        }
+        header.usesLargeScreenStyle = usesLargeScreenStyle
         updateColors()
-        header.update()
+        updateHeader()
         addObservers()
     }
 
     override func willBeRemovedFromPlayer() {
         removeAllCustomObservers()
+        // Drop any in-flight chapter resolve so a backgrounded list can't seek later.
+        FingerprintTimingManager.shared.cancelPendingChapterResolve()
+        resolvingIndexPath = nil
     }
 
     override func themeDidChange() {
@@ -41,7 +60,7 @@ class ChaptersViewController: PlayerItemViewController {
     }
 
     func scrollToCurrentlyPlayingChapter(animated: Bool) {
-        let currentChapter = PlaybackManager.shared.currentChapters()
+        let currentChapter = PlaybackManager.shared.currentChapters
 
         guard let index = playbackManager.index(for: currentChapter) else {
             return
@@ -65,7 +84,7 @@ class ChaptersViewController: PlayerItemViewController {
     @objc private func update() {
         chaptersTable.reloadData()
         updateColors()
-        header.update()
+        updateHeader()
     }
 
     @objc private func enableOrDisableChapterSelectionIfUserJustPurchased() {
@@ -78,16 +97,40 @@ class ChaptersViewController: PlayerItemViewController {
     }
 
     private func updateColors() {
-        view.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        chaptersTable.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        header.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
+        let backgroundColor = usesLargeScreenStyle ? .clear : PlayerColorHelper.playerBackgroundColor01()
+        view.backgroundColor = backgroundColor
+        chaptersTable.backgroundColor = backgroundColor
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
+    /// The header sits above the table instead of being its section header, so the chapters
+    /// scroll up to its bottom edge and not under it, and it needs no fill to hide them.
+    private func setUpHeader() {
+        header.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(header)
+
+        for constraint in view.constraints where constraint.firstItem === chaptersTable && constraint.firstAttribute == .top {
+            constraint.isActive = false
         }
+        tableTopBelowHeader = chaptersTable.topAnchor.constraint(equalTo: header.bottomAnchor)
+        tableTopAtEdge = chaptersTable.topAnchor.constraint(equalTo: view.topAnchor)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        updateHeaderVisibility()
+    }
+
+    private func updateHeader() {
+        header.update()
+        updateHeaderVisibility()
+    }
+
+    private func updateHeaderVisibility() {
+        header.isHidden = !shouldShowDeselectChaptersHeader
+        tableTopBelowHeader?.isActive = !header.isHidden
+        tableTopAtEdge?.isActive = header.isHidden
     }
 
     func updateSize() {

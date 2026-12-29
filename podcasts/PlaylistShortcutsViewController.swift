@@ -3,12 +3,11 @@ import PocketCastsDataModel
 import PocketCastsUtils
 import UIKit
 
-class PlaylistShortcutsViewController: PCViewController, UITableViewDelegate, UITableViewDataSource, INUIAddVoiceShortcutViewControllerDelegate, INUIEditVoiceShortcutViewControllerDelegate {
+class PlaylistShortcutsViewController: PCViewController, UITableViewDelegate, UITableViewDataSource, @MainActor INUIAddVoiceShortcutViewControllerDelegate, @MainActor INUIEditVoiceShortcutViewControllerDelegate {
     @IBOutlet var tableView: ThemeableTable!
     @IBOutlet var errorView: UIStackView!
 
     var playlist: EpisodeFilter!
-    weak var delegate: SiriSettingsViewController?
 
     let enabledCellId = "siriEnabledCellId"
     let suggestedCellId = "siriSuggestedCellId"
@@ -187,17 +186,6 @@ class PlaylistShortcutsViewController: PCViewController, UITableViewDelegate, UI
                 }
             }
         }
-    }
-
-    func enabledSection() -> Int {
-        !enabledShortcuts.isEmpty ? 0 : -1
-    }
-
-    func availableSection() -> Int {
-        if enabledSection() == 0 {
-            return !availableRows.isEmpty ? 1 : -1
-        }
-        return 0
     }
 
     private func reloadData() {

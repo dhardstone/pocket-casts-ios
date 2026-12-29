@@ -4,25 +4,20 @@ import XCTest
 import GRDB
 
 final class SyncTaskPlaylistOrderingTests: XCTestCase {
-    private var originalDataManager: DataManager!
     private var dataManager: CapturingDataManager!
     private var syncTask: SyncTask!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
 
-        originalDataManager = DataManager.sharedManager
         dataManager = CapturingDataManager()
-        DataManager.sharedManager = dataManager
 
         syncTask = SyncTask(dataManager: dataManager)
     }
 
     override func tearDownWithError() throws {
-        DataManager.sharedManager = originalDataManager
         syncTask = nil
         dataManager = nil
-        originalDataManager = nil
 
         try super.tearDownWithError()
     }

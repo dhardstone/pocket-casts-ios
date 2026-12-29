@@ -1,6 +1,7 @@
 import Foundation
 import PocketCastsDataModel
 import PocketCastsServer
+import PocketCastsUtils
 
 class AnalyticsEpisodeHelper: AnalyticsCoordinator {
     static var shared = AnalyticsEpisodeHelper()
@@ -9,7 +10,7 @@ class AnalyticsEpisodeHelper: AnalyticsCoordinator {
     private var episodeDownloadQueue: Set<String> = []
     private var episodeUploadQueue: Set<String> = []
     // Keep track of where a download was initiated so completion/failure logs use the same source
-    private let episodeDownloadSources = ThreadSafeDictionary<String, AnalyticsSource>()
+    private let episodeDownloadSources = Mutex<[String: AnalyticsSource]>([:])
 
     override init() {
         super.init()
@@ -42,6 +43,7 @@ class AnalyticsEpisodeHelper: AnalyticsCoordinator {
     // MARK: - Download
 
     func downloadCancelled(episodeUUID: String) {
+        episodeDownloadQueue.remove(episodeUUID)
         clearDownloadSource(for: episodeUUID)
         episodeEvent(.episodeDownloadCancelled, uuid: episodeUUID)
     }
@@ -64,6 +66,9 @@ class AnalyticsEpisodeHelper: AnalyticsCoordinator {
     func downloadFailed(episodeUUID: String,
                         podcastUUID: String,
                         extraProperties: [String: Any]) {
+        DispatchQueue.main.async {
+            self.episodeDownloadQueue.remove(episodeUUID)
+        }
         let source = consumeDownloadSource(for: episodeUUID)
         if let source {
             currentSource = source
@@ -137,6 +142,7 @@ class AnalyticsEpisodeHelper: AnalyticsCoordinator {
     }
 
     func episodeUploadCancelled(episodeUUID: String) {
+        episodeUploadQueue.remove(episodeUUID)
         episodeEvent(.episodeUploadCancelled, uuid: episodeUUID)
     }
 
@@ -170,24 +176,24 @@ class AnalyticsEpisodeHelper: AnalyticsCoordinator {
 private extension AnalyticsEpisodeHelper {
     func cacheDownloadSource(for episodeUUID: String) -> AnalyticsSource {
         let source = currentAnalyticsSource
-        episodeDownloadSources[episodeUUID] = source
+        episodeDownloadSources.withLock { $0[episodeUUID] = source }
         return source
     }
 
     func cacheDownloadSource(for episodeUUIDs: [String]) -> AnalyticsSource {
         let source = currentAnalyticsSource
-        episodeUUIDs.forEach { episodeDownloadSources[$0] = source }
+        episodeDownloadSources.withLock { sources in
+            episodeUUIDs.forEach { sources[$0] = source }
+        }
         return source
     }
 
     func consumeDownloadSource(for episodeUUID: String) -> AnalyticsSource? {
-        let source = episodeDownloadSources[episodeUUID]
-        episodeDownloadSources[episodeUUID] = nil
-        return source
+        episodeDownloadSources.withLock { $0.removeValue(forKey: episodeUUID) }
     }
 
     func clearDownloadSource(for episodeUUID: String) {
-        episodeDownloadSources.removeValue(forKey: episodeUUID)
+        episodeDownloadSources.withLock { _ = $0.removeValue(forKey: episodeUUID) }
     }
 
     func episodeEvent(_ event: AnalyticsEvent, episode: BaseEpisode? = nil, uuid: String? = nil) {
@@ -219,7 +225,7 @@ private extension AnalyticsEpisodeHelper {
 
                 // Verify that the file has finished downloading
                 guard
-                    let episode = DataManager.sharedManager.findEpisode(uuid: uuid),
+                    let episode = DataManager.shared.findEpisode(uuid: uuid),
                     let status = DownloadStatus(rawValue: episode.episodeStatus),
                     status == .downloaded
                 else {
@@ -238,7 +244,7 @@ private extension AnalyticsEpisodeHelper {
 
                 // Verify that the file has finished uploading
                 guard
-                    let episode = DataManager.sharedManager.findUserEpisode(uuid: uuid),
+                    let episode = DataManager.shared.findUserEpisode(uuid: uuid),
                     let status = UploadStatus(rawValue: episode.uploadStatus)
                 else {
                     return
@@ -249,6 +255,7 @@ private extension AnalyticsEpisodeHelper {
                     self.episodeUploadQueue.remove(uuid)
                     self.episodeUploadFinished(episodeUUID: uuid)
                 case .uploadFailed:
+                    self.episodeUploadQueue.remove(uuid)
                     self.episodeUploadFailed(episodeUUID: uuid)
                 default:
                     break

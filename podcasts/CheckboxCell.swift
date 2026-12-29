@@ -12,6 +12,7 @@ class CheckboxCell: ThemeableCell {
     @IBOutlet var episodeTitle: ThemeableLabel! {
         didSet {
             episodeTitle.font = UIFont.font(ofSize: 16, weight: .medium, scalingWith: .callout)
+            episodeTitle.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -24,11 +25,18 @@ class CheckboxCell: ThemeableCell {
     private var tickImageView: UIImageView!
     override func awakeFromNib() {
         super.awakeFromNib()
-        let tickImage = UIImage(named: "tick")
-        tickImageView = UIImageView(frame: CGRect(x: 2, y: 2, width: 20, height: 20))
-        tickImageView.image = tickImage
-        tickImageView.tintColor = ThemeColor.primaryInteractive02()
-        selectButton.imageView?.addSubview(tickImageView)
+
+        MainActor.assumeIsolated {
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: CheckboxCell, _) in
+                view.updateSize()
+            }
+
+            let tickImage = UIImage(named: "tick")
+            tickImageView = UIImageView(frame: CGRect(x: 2, y: 2, width: 20, height: 20))
+            tickImageView.image = tickImage
+            tickImageView.tintColor = ThemeColor.primaryInteractive02()
+            selectButton.imageView?.addSubview(tickImageView)
+        }
     }
 
     func setSelectedState(_ selected: Bool) {
@@ -48,14 +56,6 @@ class CheckboxCell: ThemeableCell {
     }
 
     // MARK: - Dynamic Type Updates
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
-    }
 
     private func updateSize() {
         let metric = UIFontMetrics(forTextStyle: .largeTitle)

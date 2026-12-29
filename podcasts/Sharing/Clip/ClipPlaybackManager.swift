@@ -1,8 +1,10 @@
 import AVFoundation
 import PocketCastsDataModel
+import PocketCastsUtils
 import Combine
 import SwiftUI
 
+@MainActor
 class ClipPlaybackManager: ObservableObject {
 
     static var shared = ClipPlaybackManager()
@@ -42,13 +44,7 @@ class ClipPlaybackManager: ObservableObject {
         let playbackCMTime = CMTime(seconds: playbackTime, preferredTimescale: .audio)
 
         normalPlaybackManager.activateAudioSession(completion: { [weak self] _ in
-            if Thread.current.isMainThread {
-                self?.startPlayer(at: playbackCMTime)
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    self?.startPlayer(at: playbackCMTime)
-                }
-            }
+            self?.startPlayer(at: playbackCMTime)
         })
 
         isPlaying = true
@@ -73,7 +69,9 @@ class ClipPlaybackManager: ObservableObject {
     func seek(to time: CMTime) {
         isSeeking = true
         avPlayer?.seek(to: time) { [weak self] _ in
-            self?.isSeeking = false
+            MainActor.runOrDispatch { [weak self] in
+                self?.isSeeking = false
+            }
         }
     }
 
@@ -89,13 +87,18 @@ class ClipPlaybackManager: ObservableObject {
     private func setupTimeObserver() {
         let interval = CMTime(seconds: 0.5, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         timeObserverToken = avPlayer?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self else {
-                return
+            MainActor.runOrDispatch { [weak self] in
+                self?.timeDidChange(time)
             }
-            // Loops back to the beginning at end of clip range
-            guard time.seconds < clipTime.end else {
-                isSeeking = true
-                avPlayer?.seek(to: CMTime(seconds: clipTime.start, preferredTimescale: .audio)) { [weak self] _ in
+        }
+    }
+
+    private func timeDidChange(_ time: CMTime) {
+        // Loops back to the beginning at end of clip range
+        guard time.seconds < clipTime.end else {
+            isSeeking = true
+            avPlayer?.seek(to: CMTime(seconds: clipTime.start, preferredTimescale: .audio)) { [weak self] _ in
+                MainActor.runOrDispatch { [weak self] in
                     guard let self else {
                         return
                     }
@@ -103,12 +106,12 @@ class ClipPlaybackManager: ObservableObject {
                     avPlayer?.pause()
                     currentTime = clipTime.start
                 }
-                return
             }
+            return
+        }
 
-            if !isSeeking {
-                currentTime = time.seconds
-            }
+        if !isSeeking {
+            currentTime = time.seconds
         }
     }
 

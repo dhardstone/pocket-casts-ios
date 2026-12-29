@@ -3,6 +3,7 @@ import AVFoundation
 import PocketCastsDataModel
 import PocketCastsServer
 import Combine
+import UIKit
 
 @Observable
 class NowPlayingViewModel: Identifiable {
@@ -22,19 +23,23 @@ class NowPlayingViewModel: Identifiable {
     var episode: BaseEpisode?
     var podcast: Podcast?
 
+    @MainActor
+    private var artworkManager = EpisodeArtwork()
+
     /// True while the player is still preparing its item (initial load or
     /// mid-stream buffering). Drives the branded loading UI in
     /// `MediaOverlayView` and lets `NowPlayingView` suppress AVKit's system
     /// spinner by toggling `showsPlaybackControls`.
     var isLoading: Bool = true
-
+    var isFirstLoad: Bool = false
     var isFailed: Bool = false
+    var isPlaying: Bool = false
 
     @ObservationIgnored private var timeControlStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var currentItemObservation: NSKeyValueObservation?
 
-    init(playbackManager: PlaybackManager = PlaybackManager.shared, imageManager: ImageManager = ImageManager.sharedManager) {
+    init(playbackManager: PlaybackManager = PlaybackManager.shared, imageManager: ImageManager = ImageManager.shared) {
         self.playbackManager = playbackManager
         self.imageManager = imageManager
         observeUpNextChanges()
@@ -52,18 +57,17 @@ class NowPlayingViewModel: Identifiable {
     private var seekAfterLoad = false
 
     func load() {
-        let newEpisode = playbackManager.currentEpisode()
+        let newEpisode = playbackManager.currentEpisode
         guard newEpisode?.uuid != episode?.uuid else {
             return
         }
         episode = newEpisode
+        isFirstLoad = true
         podcast = playbackManager.currentPodcast
         player = playbackManager.avPlayer
-        if !playbackManager.playing(), !playbackManager.isReadyToPlay {
+        if !playbackManager.isPlaying, !playbackManager.isReadyToPlay {
             playbackManager.loadCurrentEpisode()
-            if !playbackManager.isCurrentEpisodeVideo() {
-                seekAfterLoad = true
-            }
+            seekAfterLoad = true
         }
         loadEpisodeArtwork()
     }
@@ -116,9 +120,19 @@ class NowPlayingViewModel: Identifiable {
         let itemNotReady = status == .unknown
         isLoading = waiting || itemNotReady
         isFailed = status == .failed
+        isPlaying = player.timeControlStatus == .playing
+        if !isLoading {
+            isFirstLoad = false
+        }
         if !isLoading, seekAfterLoad {
             seekAfterLoad = false
-            playbackManager.seekToStartingPosition()
+            // The delay is needed only for videos episodes.
+            // For some reason the AVPlayerViewController does not accept seeks immediately after loading, and resets the position to zero
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime.now().advanced(by: .seconds(1))) { [weak self] in
+                guard let self else { return }
+                PlayerStatusObserver.shared.skipNextEvents(2)
+                playbackManager.seekToStartingPosition()
+            }
         }
     }
 
@@ -135,7 +149,10 @@ class NowPlayingViewModel: Identifiable {
     }
 
     var isVideo: Bool {
-        return episode?.videoPodcast() ?? false
+        guard let episode else {
+            return false
+        }
+        return EpisodeManager.isVideo(episode)
     }
 
     var displayTitle: String {
@@ -146,48 +163,36 @@ class NowPlayingViewModel: Identifiable {
         return podcast?.title ?? ""
     }
 
-    var displayInfo: String {
-        return episode?.displayableInfo() ?? ""
-    }
-
-    var displayDate: String {
-        return episode?.shortPublishedDate() ?? ""
-    }
-
-    var displayDuration: String {
-        return episode?.displayableDuration ?? ""
-    }
-
     var displayImageData: Data? {
         return imageData
     }
 
     var playbackSpeed: Double {
         get {
-            playbackManager.effects().playbackSpeed
+            playbackManager.effects.playbackSpeed
         }
         set {
-            playbackManager.effects().playbackSpeed = newValue
+            playbackManager.effects.playbackSpeed = newValue
             playbackManager.applyCurrentEffect()
         }
     }
 
     var volumeBoost: Bool {
         get {
-            playbackManager.effects().volumeBoost
+            playbackManager.effects.volumeBoost
         }
         set {
-            playbackManager.effects().volumeBoost = newValue
+            playbackManager.effects.volumeBoost = newValue
             playbackManager.applyCurrentEffect()
         }
     }
 
     var trimSilence: TrimSilenceAmount {
         get {
-            playbackManager.effects().trimSilence
+            playbackManager.effects.trimSilence
         }
         set {
-            playbackManager.effects().trimSilence = newValue
+            playbackManager.effects.trimSilence = newValue
             playbackManager.applyCurrentEffect()
         }
     }
@@ -197,7 +202,12 @@ class NowPlayingViewModel: Identifiable {
             return nil
         }
 
-        return await imageManager.imageForEpisode(episode, size: .page)
+        if Settings.loadEmbeddedImages, let podcastEpisode = episode as? Episode,
+           let image = await artworkManager.artworkFromShowNotes(podcastUuid: podcastEpisode.podcastUuid, episodeUuid: podcastEpisode.uuid) {
+            return image
+        }
+
+        return await imageManager.image(for: episode, size: .page)
     }
 
     var podcastUuid: String? {
@@ -241,7 +251,22 @@ class NowPlayingViewModel: Identifiable {
     }
 
     var isTrimSilenceAvailable: Bool {
-        return playbackManager.silenceRemovalAvailable()
+        return playbackManager.isSilenceRemovalAvailable
+    }
+
+    var isVolumeBoostAvailable: Bool {
+        return playbackManager.isVolumeBoostAvailable
+    }
+
+    var maxPlaybackSpeed: Double {
+        var maxSpeed = SharedConstants.PlaybackEffects.maximumPlaybackSpeed
+        guard let episode else {
+            return maxSpeed
+        }
+        if EpisodeManager.hasHLSStream(episode) {
+            maxSpeed = SharedConstants.PlaybackEffects.maximumHlsPlaybackSpeed
+        }
+        return maxSpeed
     }
 
     fileprivate func observeUpNextChanges() {

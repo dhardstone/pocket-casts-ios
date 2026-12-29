@@ -2,7 +2,7 @@ import PocketCastsServer
 import SafariServices
 import UIKit
 
-class CancelInfoViewController: UIViewController, SFSafariViewControllerDelegate {
+class CancelInfoViewController: UIViewController, @MainActor SFSafariViewControllerDelegate {
     @IBOutlet var cancelLabel: ThemeableLabel! {
         didSet {
             cancelLabel.style = .primaryText02
@@ -36,7 +36,7 @@ class CancelInfoViewController: UIViewController, SFSafariViewControllerDelegate
         super.viewDidLoad()
         title = L10n.cancelSubscription
 
-        let closeButton = UIBarButtonItem(image: UIImage(named: "cancel"), style: .done, target: self, action: #selector(doneTapped(_:)))
+        let closeButton = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(doneTapped(_:)))
         closeButton.accessibilityLabel = L10n.accessibilityCloseDialog
         navigationItem.leftBarButtonItem = closeButton
 

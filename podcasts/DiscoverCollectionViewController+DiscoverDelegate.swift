@@ -1,8 +1,9 @@
 import PocketCastsServer
 import PocketCastsDataModel
 import EndOfYear
+import UIKit
 
-extension DiscoverCollectionViewController: DiscoverDelegate {
+extension DiscoverCollectionViewController: @MainActor DiscoverDelegate {
     func navigateTo(category: String) {
         if isViewLoaded {
             NotificationCenter.default.post(name: Constants.Notifications.discoverNavigateToCategory, object: category)
@@ -25,21 +26,27 @@ extension DiscoverCollectionViewController: DiscoverDelegate {
         }
     }
 
-    func invalidate(item: PocketCastsServer.DiscoverItem) {
-        let context = UICollectionViewLayoutInvalidationContext()
-        let item = dataSource.snapshot().itemIdentifiers.first(where: {
-            if case .item(let item) = $0 {
-                item == item
-            } else {
-                false
+    /// Opens every network, as "Show all" on the networks row does.
+    func navigateToNetworks() {
+        if isViewLoaded {
+            showNetworks()
+        } else {
+            loadViewIfNeeded()
+            reloadData { [weak self] in
+                self?.showNetworks()
             }
-        })
-        guard let item,
-              let indexPath = dataSource?.indexPath(for: item) else {
-            return
         }
-        context.invalidateItems(at: [indexPath])
-        collectionView.collectionViewLayout.invalidateLayout(with: context)
+    }
+
+    private func showNetworks() {
+        guard let discoverLayout, let items = discoverLayout.layout else { return }
+
+        let currentRegion = Settings.discoverRegion(discoverLayout: discoverLayout)
+        guard let item = items.first(where: { $0.type == "lists_list" && $0.regions.contains(currentRegion) && $0.cellType() == .networksList }) else { return }
+
+        let model = DiscoverNetworksListModel()
+        model.registerDiscoverDelegate(self)
+        model.showAll(item: item)
     }
 
     func showExpanded(item: PocketCastsServer.DiscoverItem, category: PocketCastsServer.DiscoverCategory?) {
@@ -58,6 +65,7 @@ extension DiscoverCollectionViewController: DiscoverDelegate {
         let podcastController = PodcastViewController(podcastInfo: podcastInfo, existingImage: placeholderImage)
         podcastController.featuredPodcast = isFeatured
         podcastController.listUuid = listUuid
+        podcastController.screenSource = .discover
 
         navigationController?.pushViewController(podcastController, animated: true)
     }
@@ -66,11 +74,6 @@ extension DiscoverCollectionViewController: DiscoverDelegate {
         var podcastInfo = PodcastInfo()
         podcastInfo.populateFrom(discoverPodcast: discoverPodcast)
         show(podcastInfo: podcastInfo, placeholderImage: placeholderImage, isFeatured: isFeatured, listUuid: listUuid)
-    }
-
-    func show(podcast: Podcast) {
-        let podcastController = PodcastViewController(podcast: podcast)
-        navigationController?.pushViewController(podcastController, animated: true)
     }
 
     func showItemWith(identifier: String) {
@@ -109,16 +112,24 @@ extension DiscoverCollectionViewController: DiscoverDelegate {
             Analytics.track(.discoverShowAllTapped, properties: ["list_id": item.inferredListId])
         }
 
-        if item.expandedStyle == "descriptive_list" || item.expandedStyle == "grid" {
+        if item.expandedStyle == "descriptive_list" || item.expandedStyle == "grid" || item.expandedStyle == "network_grid" {
             let collectionListVC = ExpandedCollectionViewController(item: item, podcasts: podcasts)
             collectionListVC.podcastCollection = podcastCollection
             collectionListVC.registerDiscoverDelegate(self)
-            collectionListVC.cellStyle = (item.expandedStyle == "descriptive_list") ? CollectionCellStyle.descriptive_list : CollectionCellStyle.grid
+            collectionListVC.cellStyle = (item.expandedStyle == "descriptive_list") ? CollectionCellStyle.descriptiveList : CollectionCellStyle.grid
             navController()?.pushViewController(collectionListVC, animated: true)
         } else { // item == expandedStylw == "plain_list" || item.expandedStyle == "ranked_list"
             let source = replaceRegionCode(string: item.source ?? "")
             let listView = PodcastHeaderListViewController(podcasts: podcasts, source: source, isAuthenticated: item.isAuthenticated)
-            listView.title = replaceRegionName(string: item.title?.localized ?? "")
+            var title = replaceRegionName(string: item.title?.localized ?? "")
+            if item.cellType() == .largeListWithPodcast, let podcastTitle = podcastCollection?.title {
+                if #available(iOS 26.0, *) {
+                    listView.navigationItem.subtitle = podcastTitle
+                } else {
+                    title += " \(podcastTitle)"
+                }
+            }
+            listView.title = title
             listView.showFeaturedCell = item.expandedStyle == "ranked_list"
             listView.showRankingNumber = item.expandedStyle == "ranked_list"
             listView.registerDiscoverDelegate(self)
@@ -166,7 +177,7 @@ extension DiscoverCollectionViewController: DiscoverDelegate {
 
     func isSubscribed(podcast: DiscoverPodcast) -> Bool {
         if let uuid = podcast.uuid {
-            if let _ = DataManager.sharedManager.findPodcast(uuid: uuid) {
+            if let _ = DataManager.shared.findPodcast(uuid: uuid) {
                 return true
             }
         }

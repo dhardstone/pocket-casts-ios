@@ -73,7 +73,7 @@ class SyncYearListeningHistoryTask: ApiBaseTask, @unchecked Sendable {
         do {
             let response = try Api_YearHistoryResponse(serializedBytes: serverData)
 
-            let localNumberOfEpisodes = DataManager.sharedManager.numberOfEpisodes(year: Int(yearToSync))
+            let localNumberOfEpisodes = DataManager.shared.numberOfEpisodes(year: Int(yearToSync))
 
             if response.count > localNumberOfEpisodes, let token {
                 print("SyncYearListeningHistory: \(Int(response.count) - localNumberOfEpisodes) episodes missing, adding them...")
@@ -102,13 +102,11 @@ class SyncYearListeningHistoryTask: ApiBaseTask, @unchecked Sendable {
     }
 
     private func updateEpisodes(updates: [Api_HistoryChange]) {
-        let lock = NSLock()
-
-        var podcastsToUpdate: Set<String> = []
+        let podcastsToUpdate = Mutex(Set<String>())
 
         // Get the list of missing episodes in the database
         let uuids = updates.map { $0.episode }
-        let episodesThatExist = DataManager.sharedManager.episodesThatExist(year: Int(yearToSync), uuids: uuids)
+        let episodesThatExist = DataManager.shared.episodesThatExist(year: Int(yearToSync), uuids: uuids)
         let missingEpisodes = updates.filter { !episodesThatExist.contains($0.episode) }
 
         SyncYearListeningProgress.shared.episodesToSync += Double(missingEpisodes.count)
@@ -121,13 +119,11 @@ class SyncYearListeningHistoryTask: ApiBaseTask, @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async {
                 let interactionDate = Date(timeIntervalSince1970: TimeInterval(change.modifiedAt / 1000))
 
+                // Blocks a GCD worker thread: this call performs synchronous networking.
                 ServerPodcastManager.shared.addMissingPodcastAndEpisode(episodeUuid: change.episode, podcastUuid: change.podcast)
-                DataManager.sharedManager.setEpisodePlaybackInteractionDate(interactionDate: interactionDate, episodeUuid: change.episode)
+                DataManager.shared.setEpisodePlaybackInteractionDate(interactionDate: interactionDate, episodeUuid: change.episode)
 
-                // Ensure podcastsToUpdate access is thread-safe to avoid crashes
-                lock.lock()
-                podcastsToUpdate.insert(change.podcast)
-                lock.unlock()
+                podcastsToUpdate.withLock { _ = $0.insert(change.podcast) }
 
                 DispatchQueue.main.async {
                     SyncYearListeningProgress.shared.episodeSynced()
@@ -140,7 +136,7 @@ class SyncYearListeningHistoryTask: ApiBaseTask, @unchecked Sendable {
         dispatchGroup.wait()
 
         // Sync episode status for the retrieved podcasts' episodes
-        updateEpisodes(for: podcastsToUpdate)
+        updateEpisodes(for: podcastsToUpdate.value)
     }
 
     private func updateEpisodes(for podcastsUuids: Set<String>) {
@@ -151,7 +147,7 @@ class SyncYearListeningHistoryTask: ApiBaseTask, @unchecked Sendable {
 
             DispatchQueue.global(qos: .userInitiated).async {
                 if let episodes = ApiServerHandler.shared.retrieveEpisodeTaskSynchronouusly(podcastUuid: podcastUuid) {
-                    DataManager.sharedManager.saveBulkEpisodeSyncInfo(episodes: DataConverter.convert(syncInfoEpisodes: episodes))
+                    DataManager.shared.saveBulkEpisodeSyncInfo(episodes: DataConverter.convert(syncInfoEpisodes: episodes))
                 }
 
                 dispatchGroup.leave()
@@ -179,7 +175,7 @@ class PodcastExistsHelper {
             return true
         }
 
-        let exists = DataManager.sharedManager.findPodcast(uuid: uuid, includeUnsubscribed: true) != nil
+        let exists = DataManager.shared.findPodcast(uuid: uuid, includeUnsubscribed: true) != nil
 
         if exists {
             checkedUuidsThatExist.append(uuid)
@@ -190,8 +186,11 @@ class PodcastExistsHelper {
 }
 
 public class YearListeningHistory {
+    /// Syncs the listening history of `year` and of the year before, concurrently, and returns
+    /// once both are done: whether both succeeded.
     public static func sync(_ year: Int) -> Bool {
-        var syncResults: [Bool] = []
+        // The two years finish on their own threads.
+        let syncResults = Mutex<[Bool]>([])
         let yearsToSync: [Int32] = [Int32(year), Int32(year - 1)]
 
         let dispatchGroup = DispatchGroup()
@@ -203,13 +202,14 @@ public class YearListeningHistory {
 
                 syncYearListeningHistory.start()
 
-                syncResults.append(syncYearListeningHistory.success)
-
                 let syncRatings = RetrieveRatingsTask()
 
                 syncRatings.start()
 
-                syncResults.append(syncRatings.success)
+                syncResults.withLock {
+                    $0.append(syncYearListeningHistory.success)
+                    $0.append(syncRatings.success)
+                }
 
                 dispatchGroup.leave()
             }
@@ -217,6 +217,6 @@ public class YearListeningHistory {
 
         dispatchGroup.wait()
 
-        return syncResults.allSatisfy { $0 == true }
+        return syncResults.value.allSatisfy { $0 == true }
     }
 }

@@ -115,7 +115,7 @@ struct SyncSigninView: View {
                     Image(model.showPassword ? "eye" : "eye-crossed")
                         .renderingMode(.template)
                 }
-                .accessibilityLabel(model.showPassword ? L10n.signInHidePasswordLabel : L10n.signInShowPasswordLabel)
+                .accessibilityLabel(model.showPassword ? L10n.signInShowPasswordLabel : L10n.signInHidePasswordLabel)
                 .tint(theme.primaryIcon03)
             }
             .onChange(of: model.password) { model.textFieldChanged() }
@@ -190,7 +190,6 @@ final class SyncSigninViewModel: ObservableObject {
     }
 
     // Progress tracking
-    private var totalPodcastsToImport: Int = -1
     private var cancellables = Set<AnyCancellable>()
 
     var isValid: Bool {
@@ -199,13 +198,6 @@ final class SyncSigninViewModel: ObservableObject {
 
     func onAppear(loginAgain: Bool) {
         Analytics.track(.signInShown)
-
-        NotificationCenter.default.publisher(for: ServerNotifications.syncProgressPodcastCount)
-            .compactMap { $0.object as? NSNumber }
-            .sink { [weak self] number in
-                self?.totalPodcastsToImport = number.intValue
-            }
-            .store(in: &cancellables)
 
         // Note: SyncLoadingAlert handles progress notifications automatically via its own subscriptions
 
@@ -241,6 +233,7 @@ final class SyncSigninViewModel: ObservableObject {
         // Button state reacts via @Published + computed isValid
     }
 
+    @MainActor
     func forgotPasswordTapped() {
         let vc = ForgotPasswordViewController()
         vc.delegate = self
@@ -291,10 +284,9 @@ final class SyncSigninViewModel: ObservableObject {
                 self.handleSuccessfulSignIn(username: username, password: password, userId: userId)
 
                 RefreshManager.shared.refreshPodcasts(forceEvenIfRefreshedRecently: true)
-                Settings.setPromotionFinishedAcknowledged(true)
-                Settings.setLoginDetailsUpdated()
+                Settings.promotionFinishedAcknowledged = true
 
-                NotificationCenter.postOnMainThread(notification: .userSignedIn)
+                NotificationCenter.default.post(name: .userSignedIn, object: nil)
                 self.isSigningIn = false
             }
         }
@@ -311,15 +303,16 @@ final class SyncSigninViewModel: ObservableObject {
         ServerSettings.userId = userId
         ServerSettings.saveSyncingPassword(password)
 
-        if (FeatureFlag.onlyMarkPodcastsUnsyncedForNewUsers.enabled && ServerSettings.lastSyncTime == nil)
-            || !FeatureFlag.onlyMarkPodcastsUnsyncedForNewUsers.enabled {
-            DataManager.sharedManager.markAllPodcastsUnsynced()
+        if ServerSettings.lastSyncTime == nil {
+            DataManager.shared.markAllPodcastsUnsynced()
         }
 
         SyncManager.syncReason = .login
         ServerSettings.clearLastSyncTime()
         ServerSettings.setSyncingEmail(email: username)
 
+        // Set before posting so the state WatchManager sends on login change tells the watch to fetch the new login details
+        Settings.setLoginDetailsUpdated()
         NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
 
         Analytics.track(.userSignedIn, properties: ["source": "password"])

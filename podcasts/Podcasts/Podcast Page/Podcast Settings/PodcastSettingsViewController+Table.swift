@@ -57,7 +57,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
             cell.cellLabel.text = L10n.settingsNotifications
             cell.cellSwitch.onTintColor = podcast.switchTintColor()
             cell.setImage(imageName: "settings_notifications")
-            cell.cellSwitch.isOn = podcast.isPushEnabled && NotificationsHelper.shared.pushEnabled()
+            cell.cellSwitch.isOn = podcast.pushEnabled && NotificationsHelper.shared.pushEnabled()
 
             cell.cellSwitch.removeTarget(self, action: #selector(notificationChanged(_:)), for: UIControl.Event.valueChanged)
             cell.cellSwitch.addTarget(self, action: #selector(notificationChanged(_:)), for: UIControl.Event.valueChanged)
@@ -94,7 +94,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
         case .playbackEffects:
             let cell = tableView.dequeueReusableCell(withIdentifier: PodcastSettingsViewController.disclosureCellId, for: indexPath) as! DisclosureCell
             cell.cellLabel.text = PlayerAction.effects.title()
-            let imageName = podcast.isEffectsOverridden ? "podcast-effects-on" : "podcast-effects-off"
+            let imageName = podcast.overrideGlobalEffects ? "podcast-effects-on" : "podcast-effects-off"
             cell.setImage(imageName: imageName, tintColor: podcast.iconTintColor())
             cell.cellSecondaryLabel.text = nil
             cell.showSecondaryLabel = false
@@ -111,13 +111,13 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
             cell.timeStepper.currentValue = TimeInterval(podcast.startFrom)
             cell.configureWithImage(imageName: "settings-skipintros", tintColor: podcast.iconTintColor())
 
-            cell.onValueChanged = { [weak self] value in
+            cell.onValueChanged = { [weak self, weak cell] value in
                 guard let podcast = self?.podcast else { return }
 
-                podcast.autoStartFrom = Int32(value)
+                podcast.startFrom = Int32(value)
                 podcast.syncStatus = SyncStatus.notSynced.rawValue
-                DataManager.sharedManager.save(podcast: podcast)
-                cell.cellSecondaryLabel.text = L10n.timeShorthand(Int(podcast.autoStartFrom))
+                DataManager.shared.save(podcast: podcast)
+                cell?.cellSecondaryLabel.text = L10n.timeShorthand(Int(podcast.startFrom))
 
                 self?.debounce.call {
                     Analytics.track(.podcastSettingsSkipFirstChanged, properties: ["value": value])
@@ -134,16 +134,16 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
             cell.timeStepper.maximumValue = 40.minutes
             cell.timeStepper.bigIncrements = 5.seconds
             cell.timeStepper.smallIncrements = 5.seconds
-            cell.timeStepper.currentValue = TimeInterval(podcast.autoSkipLast)
+            cell.timeStepper.currentValue = TimeInterval(podcast.skipLast)
             cell.configureWithImage(imageName: "settings-skipoutros", tintColor: podcast.iconTintColor())
 
-            cell.onValueChanged = { [weak self] value in
+            cell.onValueChanged = { [weak self, weak cell] value in
                 guard let podcast = self?.podcast else { return }
 
-                podcast.autoSkipLast = Int32(value)
+                podcast.skipLast = Int32(value)
                 podcast.syncStatus = SyncStatus.notSynced.rawValue
-                DataManager.sharedManager.save(podcast: podcast)
-                cell.cellSecondaryLabel.text = L10n.timeShorthand(Int(podcast.autoSkipLast))
+                DataManager.shared.save(podcast: podcast)
+                cell?.cellSecondaryLabel.text = L10n.timeShorthand(Int(podcast.skipLast))
 
                 self?.debounce.call {
                     Analytics.track(.podcastSettingsSkipLastChanged, properties: ["value": value])
@@ -194,7 +194,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
             }
         case .unsubscribe:
             let cell = tableView.dequeueReusableCell(withIdentifier: PodcastSettingsViewController.destructiveButtonCellId, for: indexPath) as! DestructiveButtonCell
-            cell.buttonTitle.text = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.unsubscribe
+            cell.buttonTitle.text = L10n.unfollow
             cell.buttonTitle.textColor = ThemeColor.support05()
             return cell
         }
@@ -248,8 +248,8 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
                 guard let self else { return }
 
                 playlist.addPodcast(podcastUuid: self.podcast.uuid)
-                DataManager.sharedManager.save(playlist: playlist)
-                NotificationCenter.postOnMainThread(notification: Constants.Notifications.playlistChanged)
+                DataManager.shared.save(playlist: playlist)
+                NotificationCenter.default.post(name: Constants.Notifications.playlistChanged, object: nil)
 
                 Analytics.track(.filterUpdated, properties: ["group": "podcasts", "source": "podcast_settings"])
             }
@@ -257,8 +257,8 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
                 guard let self else { return }
 
                 playlist.removePodcast(podcastUuid: self.podcast.uuid)
-                DataManager.sharedManager.save(playlist: playlist)
-                NotificationCenter.postOnMainThread(notification: Constants.Notifications.playlistChanged)
+                DataManager.shared.save(playlist: playlist)
+                NotificationCenter.default.post(name: Constants.Notifications.playlistChanged, object: nil)
 
                 Analytics.track(.filterUpdated, properties: ["group": "podcasts", "source": "podcast_settings"])
             }
@@ -337,7 +337,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
     private func setUpNext(_ setting: AutoAddToUpNextSetting) {
         podcast.setAutoAddToUpNext(setting: setting)
         podcast.syncStatus = SyncStatus.notSynced.rawValue
-        DataManager.sharedManager.save(podcast: podcast)
+        DataManager.shared.save(podcast: podcast)
         settingsTable.reloadData()
 
         Analytics.track(.podcastSettingsAutoAddUpNextPositionOptionChanged, properties: ["value": setting])
@@ -352,8 +352,8 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
         } else {
             podcast.autoDownloadSetting = AutoDownloadSetting.off.rawValue
         }
-        DataManager.sharedManager.save(podcast: podcast)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast.uuid)
+        DataManager.shared.save(podcast: podcast)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast.uuid)
 
         Analytics.track(.podcastSettingsAutoDownloadToggled, properties: ["enabled": sender.isOn])
     }
@@ -366,7 +366,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
         }
 
         settingsTable.reloadData()
-        DataManager.sharedManager.save(podcast: podcast)
+        DataManager.shared.save(podcast: podcast)
         Analytics.track(.podcastSettingsAutoAddUpNextToggled, properties: ["enabled": sender.isOn])
     }
 
@@ -382,7 +382,7 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
                 return
             }
             PodcastManager.shared.setNotificationsEnabled(podcast: self.podcast, enabled: sender.isOn)
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast.uuid)
+            NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast.uuid)
         }
     }
 
@@ -408,13 +408,13 @@ extension PodcastSettingsViewController: UITableViewDataSource, UITableViewDeleg
     }
 
     private func playlistUuidsPodcastAppearsIn() -> [String] {
-        DataManager.sharedManager.allSmartPlaylists(includeDeleted: false).compactMap { playlist -> String? in
+        DataManager.shared.allSmartPlaylists(includeDeleted: false).compactMap { playlist -> String? in
             playlist.podcastUuids.contains(podcast.uuid) ? playlist.uuid : nil
         }
     }
 
     private func playlistsPodcastCanAppearIn() -> [EpisodeFilter] {
-        DataManager.sharedManager.allSmartPlaylists(includeDeleted: false).filter { playlist -> Bool in
+        DataManager.shared.allSmartPlaylists(includeDeleted: false).filter { playlist -> Bool in
             playlist.filterAllPodcasts == false
         }
     }

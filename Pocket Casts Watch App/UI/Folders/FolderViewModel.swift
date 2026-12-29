@@ -2,12 +2,12 @@ import Combine
 import Foundation
 import PocketCastsDataModel
 
+@MainActor
 class FolderViewModel: ObservableObject {
     @Published var folder: Folder
     @Published var podcasts = [Podcast]()
 
     private let playSource = WatchSourceViewModel()
-    private var cancellables = Set<AnyCancellable>()
 
     init(folder: Folder) {
         self.folder = folder

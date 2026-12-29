@@ -21,28 +21,37 @@ class PlaylistDetailsViewModel {
 
     var playlist: PlaylistItem
     var episodes: [Episode] = []
+    /// Row models for `episodes`, built once per load so rows keep their observers across re-renders.
+    private(set) var episodeRows: [EpisodeRowViewModel] = []
     var showArchived: Bool = false
     var playlistColor: Color
+    var episodesCount: Int = 0
 
     var hasDownloadFilter: Bool { playlist.playlist.isDownloadFilterActive }
 
     private var allEpisodes: [Episode] = []
     private let dataManager: DataManager
     private let playbackManager: PlaybackManager
+    private let detail: Bool
 
     private static func archiveStorageKey(for playlist: EpisodeFilter) -> String {
         "showArchived_playlist_\(playlist.uuid)"
     }
 
     init(playlist: PlaylistItem,
-         dataManager: DataManager = DataManager.sharedManager,
+         detail: Bool = false,
+         dataManager: DataManager = DataManager.shared,
          playbackManager: PlaybackManager = PlaybackManager.shared) {
         self.playlist = playlist
         self.dataManager = dataManager
         self.playbackManager = playbackManager
+        self.detail = detail
         self.showArchived = UserDefaults.standard.bool(forKey: Self.archiveStorageKey(for: playlist.playlist))
         self.playlistColor = Self.fallbackPillColor(for: playlist.playlist.uuid)
         observePodcastColorDownloads()
+        if detail {
+            observePlaylistChanges()
+        }
     }
 
     /// Newly-subscribed podcasts return defaults until colour metadata downloads — refresh
@@ -62,19 +71,34 @@ class PlaylistDetailsViewModel {
             .store(in: &cancellables)
     }
 
+    private func observePlaylistChanges() {
+        Publishers.Merge3(
+            NotificationCenter.default.publisher(for: Constants.Notifications.playlistChanged),
+            NotificationCenter.default.publisher(for: Constants.Notifications.episodeArchiveStatusChanged),
+            NotificationCenter.default.publisher(for: Constants.Notifications.episodePlayStatusChanged),
+        )
+        .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.load()
+        }
+        .store(in: &cancellables)
+    }
+
     func load() {
         Task {
             // `DataManager.playlistEpisodes(for:)` always filters archived out, so query directly
-            // with `shouldShowArchived: true` and let the local toggle decide what to display.
+            // with `shouldShowArchived` depending of the list type and let the local toggle decide what to display.
             let query = PlaylistQueryBuilder.query(
                 clause: .episode,
                 for: playlist.playlist,
                 limit: Self.playlistEpisodeLimit,
-                shouldShowArchived: true
+                shouldShowArchived: playlist.playlist.manual
             )
             let playlistEpisodes = dataManager.findPlaylistEpisodesWhere(query: query, arguments: nil)
+            let count = dataManager.allPlaylistEpisodeCount(for: playlist.playlist, episodeUuidToAdd: nil, includingArchivedEpisodes: playlist.playlist.manual)
             await MainActor.run {
                 allEpisodes = playlistEpisodes
+                episodesCount = count
                 applyArchivedFilter()
                 refreshPlaylistColor()
                 state = playlistEpisodes.isEmpty ? .empty : .ready
@@ -96,6 +120,9 @@ class PlaylistDetailsViewModel {
 
     private func applyArchivedFilter() {
         episodes = showArchived ? allEpisodes : allEpisodes.filter { !$0.archived }
+        // Playlist cards only need counts and covers, so skip the per-row observers there.
+        guard detail else { return }
+        episodeRows = episodes.map { EpisodeRowViewModel(episode: $0, podcast: nil, source: .filters) }
     }
 
     func playAll() {
@@ -103,7 +130,7 @@ class PlaylistDetailsViewModel {
 
         Analytics.track(.filterPlayAllTapped, properties: analyticsProperties())
 
-        if playbackManager.playIfSafe(playlist: playlist.playlist, episodeIDs: episodes.map(\.uuid)) {
+        if playbackManager.playIfSafe(playlist: playlist.playlist, episodes: nil) {
             isShowingNowPlaying = true
         } else {
             isShowingReplaceUpNextConfirmation = true
@@ -165,11 +192,11 @@ class PlaylistDetailsViewModel {
     }
 
     var episodeCountText: String {
-        return L10n.tvPlaylistDetailEpisodeCount(episodes.count)
+        return episodesCount == 1 ? L10n.podcastEpisodeCountSingular : L10n.podcastEpisodeCountPluralFormat(episodesCount.localized())
     }
 
     var allEpisodesCount: Int {
-        return allEpisodes.count
+        return episodesCount
     }
 
     var areAllEpisodesArchived: Bool {
@@ -179,7 +206,7 @@ class PlaylistDetailsViewModel {
     private func refreshPlaylistColor() {
         if let uuid = episodes.first?.podcastUuid,
            let podcast = dataManager.findPodcast(uuid: uuid, includeUnsubscribed: true),
-           let color = Self.pillColor(from: ColorManager.lightThemeTintForPodcast(podcast)) {
+           let color = Self.pillColor(from: ColorManager.lightThemeTint(for: podcast)) {
             playlistColor = color
         } else {
             playlistColor = Self.fallbackPillColor(for: playlist.playlist.uuid)

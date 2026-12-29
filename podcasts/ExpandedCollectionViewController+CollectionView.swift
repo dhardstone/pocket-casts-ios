@@ -1,3 +1,5 @@
+import UIKit
+
 extension ExpandedCollectionViewController: UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout {
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         podcasts.count
@@ -20,7 +22,7 @@ extension ExpandedCollectionViewController: UICollectionViewDataSource, UICollec
                 }
             }
             return cell
-        case .descriptive_list:
+        case .descriptiveList:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ExpandedCollectionViewController.descriptiveCellId, for: indexPath) as! DescriptiveCollectionCell
             let thisPodcast = podcasts[indexPath.row]
             if let delegate {
@@ -53,7 +55,8 @@ extension ExpandedCollectionViewController: UICollectionViewDataSource, UICollec
         let headerView: DiscoverCollectionHeader = DiscoverCollectionHeader.fromNib()
         headerView.populate(podcastCollection: podcastCollection)
 
-        return headerView.systemLayoutSizeFitting(CGSize(width: collectionView.frame.width, height: UIView.layoutFittingExpandedSize.height),
+        let width = collectionView.frame.width - horizontalSafeAreaInset
+        return headerView.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingExpandedSize.height),
                                                   withHorizontalFittingPriority: .required, // Width is fixed
                                                   verticalFittingPriority: .fittingSizeLevel) // Height can be as large as needed
     }
@@ -61,49 +64,48 @@ extension ExpandedCollectionViewController: UICollectionViewDataSource, UICollec
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
         let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: ExpandedCollectionViewController.headerId, for: indexPath) as! DiscoverCollectionHeader
         header.populate(podcastCollection: podcastCollection)
+        header.collageTopBleed = headerCollageBleed
         header.linkDelegate = self
         return header
     }
 
     // Sizing functions
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let viewWidth = collectionView.bounds.width - (2 * inset)
-        if viewWidth < bigDevicePortraitWidth {
-            switch cellStyle {
-            case .descriptive_list:
+        let viewWidth = collectionView.bounds.width - horizontalSafeAreaInset - (2 * inset)
+        let isBigDevice = viewWidth >= bigDevicePortraitWidth
+
+        switch cellStyle {
+        case .descriptiveList:
+            guard isBigDevice else {
                 return CGSize(width: viewWidth, height: descriptiveListPreferredMaxHeight)
-            case .grid:
-                let itemWidth = (viewWidth - (gridStyleSpacing * (gridNumColumns - 1))) / gridNumColumns
-                let itemHeight = itemWidth + cellExtraHeight
-                return CGSize(width: itemWidth, height: itemHeight)
             }
-        } else {
-            switch cellStyle {
-            case .descriptive_list:
-                let numColumns = floor(viewWidth / (descriptiveListPreferredMaxWidth + descriptiveListSpacing))
-                let itemWidth = (viewWidth - (descriptiveListSpacing * (numColumns - 1))) / numColumns
-                return CGSize(width: itemWidth, height: descriptiveListPreferredMaxHeight)
-            case .grid:
-                let numColumns = floor(viewWidth / (gridPreferredWidth + gridStyleSpacing))
-                let itemWidth = (viewWidth - (gridStyleSpacing * (numColumns - 1))) / numColumns
-                let itemHeight = itemWidth + cellExtraHeight
-                return CGSize(width: itemWidth, height: itemHeight)
-            }
+            let numColumns = floor(viewWidth / (descriptiveListPreferredMaxWidth + descriptiveListSpacing))
+            let itemWidth = (viewWidth - (descriptiveListSpacing * (numColumns - 1))) / numColumns
+            return CGSize(width: itemWidth, height: descriptiveListPreferredMaxHeight)
+        case .grid:
+            let numColumns = isBigDevice ? floor(viewWidth / (gridPreferredWidth + gridStyleSpacing)) : gridNumColumns
+            let itemWidth = (viewWidth - (gridStyleSpacing * (numColumns - 1))) / numColumns
+            return CGSize(width: itemWidth, height: itemWidth + cellExtraHeight)
         }
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
-        let topInset = (podcastCollection == nil && cellStyle == .grid) ? inset : 0
-        return UIEdgeInsets(top: topInset, left: inset, bottom: 0, right: inset)
+        let topInset = (podcastCollection == nil && cellStyle != .descriptiveList) ? inset : 0
+        let safeAreaInsets = collectionView.safeAreaInsets
+        return UIEdgeInsets(top: topInset, left: inset + safeAreaInsets.left, bottom: 0, right: inset + safeAreaInsets.right)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, minimumLineSpacingForSectionAt section: Int) -> CGFloat {
         switch cellStyle {
-        case .descriptive_list:
+        case .descriptiveList:
             return 0
         case .grid:
             return inset
         }
+    }
+
+    var horizontalSafeAreaInset: CGFloat {
+        collectionView.safeAreaInsets.left + collectionView.safeAreaInsets.right
     }
 
     func updateFlowLayoutSize() {

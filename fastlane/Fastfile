@@ -2,6 +2,7 @@
 
 require 'dotenv'
 require 'open3'
+require 'tmpdir'
 
 fastlane_version '2.0'
 
@@ -18,7 +19,6 @@ APP_STORE_TVOS_SCREENSHOTS_FOLDER = File.join(FASTLANE_FOLDER, 'screenshots-tvos
 APP_STORE_STRINGS_PO_PATH = File.join(FASTLANE_FOLDER, 'AppStoreStrings.po')
 APP_STORE_TVOS_STRINGS_PO_PATH = File.join(FASTLANE_FOLDER, 'AppStoreStringsTVOS.po')
 ARTIFACTS_FOLDER = File.join(PROJECT_ROOT_FOLDER, 'artifacts')
-SECRETS_FOLDER = File.join(Dir.home, '.configure', 'pocketcasts-ios', 'secrets')
 VERSION_XCCONFIG_PATH = File.join(PROJECT_ROOT_FOLDER, 'config', 'Version.xcconfig')
 RESOURCES_FOLDER = File.join(PROJECT_ROOT_FOLDER, 'podcasts', 'Resources')
 RELEASE_NOTES_SOURCE_PATH = File.join(PROJECT_ROOT_FOLDER, 'CHANGELOG.md')
@@ -104,6 +104,17 @@ BUNDLE_IDENTIFIERS_ENTERPRISE = [
 # The tvOS app shares the root bundle identifiers with iOS and currently has no extensions,
 # but it needs its own `match` profiles because code signing is scoped by platform.
 BUNDLE_IDENTIFIERS_APP_STORE_TVOS = [APP_BUNDLE_IDENTIFIER_APP_STORE].freeze
+
+APP_CLIP_BUNDLE_IDENTIFIER = "#{APP_BUNDLE_IDENTIFIER_APP_STORE}.Clip".freeze
+
+# App Clip default experience (the App Clip card), uploaded by `update_app_clip_default_experience_on_app_store_connect`.
+# It sits in the metadata `default/` folder, where `deliver` only reads the files it knows by name and ignores subfolders.
+# https://developer.apple.com/help/app-store-connect/offer-app-clip-experiences/offer-a-default-app-clip-experience/
+APP_CLIP_DEFAULT_EXPERIENCE_FOLDER = File.join(APP_STORE_METADATA_FOLDER, 'default', 'app-clip')
+APP_CLIP_DEFAULT_EXPERIENCE_SUBTITLE_PATH = File.join(APP_CLIP_DEFAULT_EXPERIENCE_FOLDER, 'subtitle.txt')
+APP_CLIP_DEFAULT_EXPERIENCE_ACTION = 'PLAY'
+APP_CLIP_SUBTITLE_MAX_LENGTH = 56
+APP_CLIP_HEADER_IMAGE_SIZE = [1800, 1200].freeze
 
 ASC_API_KEY_ENV_VARS = %w[
   APP_STORE_CONNECT_API_KEY_KEY_ID
@@ -204,11 +215,6 @@ before_all do
   # locally, it has no effect so it's safe to run it before all lanes.
   setup_ci
 
-  # Decrypt the secrets. This is redundant on dev machines most of the time,
-  # but it has such a negligible overhead that it's worth running it here to
-  # keep the individual lanes cleaner.
-  configure_apply
-
   Dotenv.load(USER_ENV_FILE_PATH)
 end
 
@@ -219,12 +225,30 @@ platform :ios do
 
   # Run the unit tests
   #
-  lane :test do
+  # @param apps_zip_path [String] Where to zip the built apps under `Payload/`, once the tests pass, for the secret scan.
+  #
+  lane :test do |apps_zip_path: nil|
     run_tests(
       scheme: SCHEME,
-      devices: ['iPhone 17 Pro'],
-      output_types: 'junit'
+      devices: ['iPhone 18 Pro'],
+      output_types: 'junit',
+      # Workaround: on Xcode 27, post-test simulator diagnostics collection can hang until its 600 s timeout.
+      # Drop once a newer Xcode no longer does.
+      xcargs: '-collect-test-diagnostics never'
     )
+    next if apps_zip_path.nil?
+
+    products = File.join(lane_context[SharedValues::SCAN_DERIVED_DATA_PATH], 'Build', 'Products', 'Debug-iphonesimulator')
+    zip_path = project_path(apps_zip_path)
+    FileUtils.mkdir_p(File.dirname(zip_path))
+    Dir.mktmpdir do |dir|
+      payload = File.join(dir, 'Payload')
+      FileUtils.mkdir_p(payload)
+      ['podcasts.app', 'Pocket Casts App Clip.app'].each do |app|
+        FileUtils.ln_s(File.join(products, app), File.join(payload, app))
+      end
+      sh('zip', '-qr', zip_path, 'Payload', chdir: dir)
+    end
   end
 
   # Download and configure code signing certificates and provisioning profiles for the App Store build.
@@ -407,7 +431,6 @@ platform :ios do
     # Re-generate the strings for GlotPress, just in case there were localization fixes.
     generate_strings_file_for_glotpress
 
-    download_localized_strings_and_metadata_from_glotpress
     lint_localizations
 
     # Bump the build code
@@ -423,13 +446,73 @@ platform :ios do
     create_backmerge_pr
   end
 
+  # Downloads the latest app translations and App Store metadata from GlotPress,
+  # then creates a PR to integrate them into the current `release/*` branch.
+  #
+  # @param version [String] (optional) The release version whose translations and metadata should be downloaded.
+  #                Typically provided by Releases V2. When omitted, uses the current project version.
+  #
+  lane :download_translations_and_metadata do |version: release_version_current|
+    require_env_vars!('GITHUB_TOKEN')
+    ensure_git_status_clean
+
+    base_branch = release_branch_name(version)
+    pr_branch = translations_and_metadata_branch_name(version)
+    ensure_git_branch(branch: "^#{Regexp.escape(base_branch)}$")
+
+    Fastlane::Helper::GitHelper.delete_local_branch_if_exists!(pr_branch)
+    Fastlane::Helper::GitHelper.create_branch(pr_branch, from: base_branch)
+
+    download_localized_strings_and_metadata_from_glotpress
+    lint_localizations
+
+    remote_branch_exists = Fastlane::Helper::GitHelper.branch_exists_on_remote?(branch_name: pr_branch)
+    UI.important("The existing `#{pr_branch}` branch and its PR will be reconciled with the downloaded updates.") if remote_branch_exists
+
+    if Fastlane::Helper::GitHelper.point_to_same_commit?('HEAD', base_branch)
+      if remote_branch_exists
+        UI.important("The existing `#{pr_branch}` branch has no remaining changes and will be deleted, closing its PR.")
+        Fastlane::Helper::GitHelper.delete_remote_branch_if_exists!(pr_branch)
+      end
+
+      message = if remote_branch_exists
+                  'No translations or App Store metadata updates remain, so the existing PR was closed'
+                else
+                  'No translations or App Store metadata updates were downloaded, so no PR was created'
+                end
+      UI.important(message)
+      buildkite_annotate(context: 'translations-and-metadata-pr-url', message: message) if is_ci
+      Fastlane::Helper::GitHelper.checkout_and_pull(base_branch)
+      Fastlane::Helper::GitHelper.delete_local_branch_if_exists!(pr_branch)
+    else
+      push_to_git_remote(tags: false, set_upstream: true, force: true)
+      pr_url = find_or_create_pull_request(
+        repository: GITHUB_REPO,
+        base: base_branch,
+        head: pr_branch,
+        title: "Update translations and App Store metadata for `#{version}`",
+        body: <<~BODY,
+          This PR integrates the latest app translations and iOS/tvOS App Store metadata from GlotPress into the `#{base_branch}` branch.
+
+          This branch is regenerated by Releases V2. Direct commits to it may be overwritten; make source changes on `#{base_branch}` instead.
+        BODY
+        labels: ['Releases'],
+        github_token: get_required_env!('GITHUB_TOKEN')
+      )
+      UI.user_error!("Failed to find or create the translations and metadata PR for `#{version}`.") if pr_url.nil?
+
+      buildkite_annotate(context: 'translations-and-metadata-pr-url', message: "Translations and metadata PR: #{pr_url}") if is_ci
+    end
+  end
+
   # Finalizes release bookkeeping before separate CI jobs upload the final TestFlight builds.
   #
   # This lane does not submit builds to App Store Review. Submission remains a
   # manual App Store Connect/Releases v2 step. It also does not build or upload
   # app binaries; Releases V2 starts those per-platform tasks separately.
   #
-  #  - Refreshes and lints localized strings and App Store Connect metadata
+  #  - Checks translation progress and lints the reviewed localized strings
+  #  - Uploads reviewed App Store metadata for iOS and tvOS, excluding release notes
   #  - Bumps final version number
   #  - Removes branch protection and close milestone
   #
@@ -438,7 +521,7 @@ platform :ios do
   lane :finalize_release do |skip_confirm: false|
     UI.user_error!('To finalize a hotfix, please use the finalize_hotfix_release lane instead') if current_version_hotfix?
 
-    require_env_vars!('GITHUB_TOKEN')
+    require_env_vars!('GITHUB_TOKEN', *ASC_API_KEY_ENV_VARS)
 
     # Verify that there's nothing in progress in the working copy
     ensure_git_status_clean
@@ -446,13 +529,18 @@ platform :ios do
     # Verify that the current branch is a release branch. Notice that `ensure_git_branch` expects a RegEx parameter
     ensure_git_branch(branch: '^release/')
 
-    UI.important("Finalizing release: #{release_version_current}")
+    release_version = release_version_current
+    ensure_no_open_localization_pr!(release_version)
+
+    UI.important("Finalizing release: #{release_version}")
     UI.user_error!('Aborted by user request') unless skip_confirm || UI.confirm('Do you want to continue?')
 
     check_all_translations_progress(interactive: !skip_confirm)
 
-    download_localized_strings_and_metadata_from_glotpress
     lint_localizations
+    update_metadata_on_app_store_connect(with_release_notes: false)
+    update_metadata_on_app_store_connect_tvos(with_release_notes: false)
+    update_app_clip_default_experience_on_app_store_connect(version: release_version)
 
     # Bump the build code
     UI.message 'Bumping build code...'
@@ -462,8 +550,12 @@ platform :ios do
     UI.success "Done! New Build Code: #{build_code_current}"
 
     # Wrap up
-    set_milestone_frozen_marker(repository: GITHUB_REPO, milestone: release_version_current, freeze: false)
-    close_milestone(repository: GITHUB_REPO, milestone: release_version_current)
+    begin
+      set_milestone_frozen_marker(repository: GITHUB_REPO, milestone: release_version, freeze: false)
+      close_milestone(repository: GITHUB_REPO, milestone: release_version)
+    rescue StandardError => e
+      report_milestone_error(error_title: "Error unfreezing or closing the milestone `#{release_version}`: #{e.message}")
+    end
 
     create_backmerge_pr
   end
@@ -599,7 +691,7 @@ platform :ios do
     begin
       close_milestone(repository: GITHUB_REPO, milestone: release_version_current)
     rescue StandardError => e
-      UI.important("Could not find a GitHub milestone for hotfix #{release_version_current} to close: #{e}")
+      report_milestone_error(error_title: "Error closing the milestone `#{release_version_current}` for the hotfix: #{e.message}")
     end
   end
 
@@ -717,12 +809,14 @@ platform :ios do
       version: release_version_current,
       release_notes_file_path: RELEASE_NOTES_SOURCE_PATH
     )
-    changelog = +'Minor changes.' if changelog.empty?
+    changelog = ios_testflight_changelog(changelog)
     changelog.gsub!(/ ?\[#[0-9]+\]\(https:.*\)/, '') # Remove GitHub links
 
     upload_to_testflight(
       ipa: ipa_path,
-      reject_build_waiting_for_review: true,
+      # Deliberately no `reject_build_waiting_for_review`: `pilot` picks the build to expire by version alone, and the
+      # tvOS app shares this App Store Connect record and version number, so it would expire the tvOS build.
+      # https://github.com/fastlane/fastlane/blob/2.237.0/pilot/lib/pilot/build_manager.rb#L379-L385
       distribute_external: true,
       groups: EXTERNAL_BETA_TESTER_GROUPS,
       notify_external_testers: true,
@@ -732,35 +826,43 @@ platform :ios do
     )
   end
 
-  # Uploads the tvOS binary to TestFlight for internal testers only.
+  # Uploads the tvOS binary to TestFlight.
   #
   # Typically called after having built the binary with `build_app_store_connect_tvos`.
   #
-  # The tvOS app is in early-days territory, so we skip external distribution and the Beta App Review submission.
-  # Revisit once the app is ready for wider testing.
-  #
   # @param ipa_path [String] Path to the `.ipa` file to upload to TestFlight
+  # @param distribute_external [Boolean] If true, distributes the build to external testers and submits it for Beta App Review.
   #
-  lane :upload_app_store_connect_build_to_testflight_tvos do |ipa_path: APP_STORE_CONNECT_TVOS_BUILD_IPA_PATH|
+  lane :upload_app_store_connect_build_to_testflight_tvos do |ipa_path: APP_STORE_CONNECT_TVOS_BUILD_IPA_PATH, distribute_external: false|
     require_env_vars!(*ASC_API_KEY_ENV_VARS)
     ipa_path = project_path(ipa_path)
+    distribute_external = boolean_option(distribute_external, default: false)
 
-    # TODO: This is currently the same as the iOS changelog. We'll need a mechanism to filter tvOS-only notes (or just accept the compromise.)
     changelog = extract_release_notes_for_version(
       version: release_version_current,
       release_notes_file_path: RELEASE_NOTES_SOURCE_PATH
     )
-    changelog = +'Minor changes.' if changelog.empty?
+    changelog = tvos_testflight_changelog(changelog)
     changelog.gsub!(/ ?\[#[0-9]+\]\(https:.*\)/, '') # Remove GitHub links
 
-    upload_to_testflight(
+    testflight_options = {
       ipa: ipa_path,
-      distribute_external: false,
-      skip_submission: true,
+      distribute_external: distribute_external,
+      skip_submission: !distribute_external,
       changelog: changelog,
       team_id: TEAM_ID_APP_STORE,
       api_key: app_store_connect_api_key
-    )
+    }
+
+    if distribute_external
+      testflight_options.merge!(
+        # See the iOS lane for why this doesn't set `reject_build_waiting_for_review`.
+        groups: EXTERNAL_BETA_TESTER_GROUPS,
+        notify_external_testers: true
+      )
+    end
+
+    upload_to_testflight(**testflight_options)
   end
 
   # Builds the app binary for Enterprise distribution (Prototype Build)
@@ -1144,14 +1246,19 @@ platform :ios do
 
   # Upload the localized iOS metadata (from `fastlane/metadata/`) to App Store Connect
   #
-  # @param with_screenshots [Boolean] If true, will also upload the latest screenshot files to ASC (default: false)
+  # On CI, this authenticates with the App Store Connect API key. Locally, it uses the key if it is configured
+  # and otherwise asks you to sign in with your Apple ID.
   #
-  lane :update_metadata_on_app_store_connect do |with_screenshots: false|
+  # @param with_screenshots [Boolean] If true, will also upload the latest screenshot files to ASC (default: false)
+  # @param with_release_notes [Boolean] If true, will also upload localized release notes (default: true)
+  #
+  lane :update_metadata_on_app_store_connect do |with_screenshots: false, with_release_notes: true|
     upload_metadata_to_app_store_connect(
       platform: 'ios',
       metadata_path: APP_STORE_METADATA_FOLDER,
       screenshots_path: APP_STORE_SCREENSHOTS_FOLDER,
-      with_screenshots: with_screenshots
+      with_screenshots: with_screenshots,
+      with_release_notes: with_release_notes
     )
   end
 
@@ -1160,15 +1267,78 @@ platform :ios do
   # Screenshots stay opt-in; callers should only use `with_screenshots:true`
   # once tvOS screenshots are present in `fastlane/screenshots-tvos/`.
   #
-  # @param with_screenshots [Boolean] If true, will also upload the latest screenshot files to ASC (default: false)
+  # Authenticates the same way as `update_metadata_on_app_store_connect`.
   #
-  lane :update_metadata_on_app_store_connect_tvos do |with_screenshots: false|
+  # @param with_screenshots [Boolean] If true, will also upload the latest screenshot files to ASC (default: false)
+  # @param with_release_notes [Boolean] If true, will also upload localized release notes (default: true)
+  #
+  lane :update_metadata_on_app_store_connect_tvos do |with_screenshots: false, with_release_notes: true|
     upload_metadata_to_app_store_connect(
       platform: 'appletvos',
       metadata_path: APP_STORE_TVOS_METADATA_FOLDER,
       screenshots_path: APP_STORE_TVOS_SCREENSHOTS_FOLDER,
-      with_screenshots: with_screenshots
+      with_screenshots: with_screenshots,
+      with_release_notes: with_release_notes
     )
+  end
+
+  # Upload the App Clip default experience (the App Clip card) for an App Store version to App Store Connect.
+  #
+  # Creates the version's default experience if it has none and sets its action to `PLAY`. Then, for every locale
+  # of the App Store version, sets the card subtitle to the one English text and uploads the one header image,
+  # replacing the image already there unless it is the same file.
+  #
+  # The text and image come from `fastlane/metadata/default/app-clip/` (see the README there).
+  # Authenticates the same way as `update_metadata_on_app_store_connect`.
+  #
+  # @param version [String] The App Store version to update, which must still be editable (default: the current release version)
+  # @param subtitle_path [String] Text file holding the subtitle (default: `fastlane/metadata/default/app-clip/subtitle.txt`)
+  # @param header_image_path [String] Header image, 1800×1200 PNG or JPEG (default: `header.png`, `.jpg` or `.jpeg` in that folder)
+  # @param dry_run [Boolean] If true, only reads App Store Connect and logs what would change (default: false)
+  #
+  lane :update_app_clip_default_experience_on_app_store_connect do |version: release_version_current, subtitle_path: APP_CLIP_DEFAULT_EXPERIENCE_SUBTITLE_PATH, header_image_path: nil, dry_run: false|
+    dry_run = boolean_option(dry_run, default: false)
+    header_image_path ||= default_app_clip_header_image_path
+    subtitle = read_app_clip_subtitle(subtitle_path)
+    validate_app_clip_header_image!(header_image_path)
+
+    log_in_to_app_store_connect_api
+
+    app = Spaceship::ConnectAPI::App.find(APP_BUNDLE_IDENTIFIER_APP_STORE)
+    UI.user_error!("No app with bundle identifier #{APP_BUNDLE_IDENTIFIER_APP_STORE} on App Store Connect.") if app.nil?
+
+    app_clip = app.get_app_clips.find { |clip| clip.bundle_id == APP_CLIP_BUNDLE_IDENTIFIER }
+    UI.user_error!("No App Clip #{APP_CLIP_BUNDLE_IDENTIFIER} on App Store Connect. Upload a build containing it first.") if app_clip.nil?
+
+    app_store_version = app.get_app_store_versions(
+      filter: { versionString: version, platform: Spaceship::ConnectAPI::Platform::IOS },
+      includes: 'appClipDefaultExperience'
+    ).first
+    UI.user_error!("No iOS App Store version #{version} on App Store Connect.") if app_store_version.nil?
+    UI.message("App Store version #{version} is in state #{app_store_version.app_version_state}.")
+
+    # Fetched on their own because included relationships are capped at fewer items than we have locales.
+    locales = app_store_version.get_app_store_version_localizations.map(&:locale).sort
+    UI.user_error!("App Store version #{version} has no localizations.") if locales.empty?
+    UI.message("Subtitle: \"#{subtitle}\"")
+    UI.message("Header image: #{header_image_path}")
+    UI.message("Locales: #{locales.join(', ')}")
+
+    if dry_run
+      existing = app_store_version.app_clip_default_experience
+      UI.important("Dry run: would #{existing.nil? ? 'create' : 'update'} the default experience with action #{APP_CLIP_DEFAULT_EXPERIENCE_ACTION}, and set the subtitle and header image above for each locale. Nothing was changed.")
+      next
+    end
+
+    experience = upsert_app_clip_default_experience(app_clip: app_clip, app_store_version: app_store_version)
+    upsert_app_clip_default_experience_localizations(
+      experience: experience,
+      locales: locales,
+      subtitle: subtitle,
+      header_image_path: header_image_path
+    )
+
+    UI.success("App Clip default experience for #{version} updated: #{locales.count} locales, action #{APP_CLIP_DEFAULT_EXPERIENCE_ACTION}.")
   end
 
   # Generates a HTML containing the libraries acknowledgments.
@@ -1301,10 +1471,16 @@ platform :ios do
   # Helper Functions
   #####################################################################################
 
-  # Name of the `release/` branch for the current version
+  # Name of the `release/` branch for the given version, defaulting to the current version
   #
-  def release_branch_name
-    "release/#{release_version_current}"
+  def release_branch_name(version = release_version_current)
+    "release/#{version}"
+  end
+
+  # Name of the branch containing translation and App Store metadata updates for a release
+  #
+  def translations_and_metadata_branch_name(version)
+    "translations/#{release_branch_name(version)}"
   end
 
   def github_release_version(beta_release:)
@@ -1343,7 +1519,7 @@ platform :ios do
         CREATE_GITHUB_RELEASE: create_release
       }
     }
-    if is_ci?
+    if is_ci
       buildkite_pipeline_upload(**pipeline_args)
     else
       require_env_vars!('BUILDKITE_TOKEN')
@@ -1400,12 +1576,37 @@ platform :ios do
   # @param po_file_path [String] Path to the GlotPress source `.po` file to update
   #
   def update_app_store_strings_source(metadata_folder:, po_file_path:)
+    lint_app_store_metadata_lengths(metadata_folder: metadata_folder)
+
     gp_update_metadata_source(
       po_file_path: po_file_path,
       source_files: app_store_metadata_source_files(metadata_folder: metadata_folder),
       release_version: release_version_current,
       commit_changes: true
     )
+  end
+
+  # Checks the English App Store metadata against the App Store Connect maximums and the source budgets.
+  #
+  # @param metadata_folder [String] Path to the Fastlane deliver metadata folder
+  #
+  def lint_app_store_metadata_lengths(metadata_folder:)
+    APP_STORE_METADATA_LIMITS.each do |file_name, limits|
+      path = File.join(metadata_folder, 'default', file_name)
+      UI.user_error!("Could not find the App Store metadata at #{path}.") unless File.exist?(path)
+
+      length = app_store_metadata_source_length(file_name, File.read(path, mode: 'r:UTF-8'))
+
+      case app_store_metadata_length_verdict(file_name, length)
+      when :over_max
+        UI.user_error!("#{path} is #{length} characters, over the #{limits.fetch(:max_size)}-character maximum App Store Connect accepts.")
+      when :over_budget
+        UI.important(
+          "#{path} is #{length} characters, over the #{limits.fetch(:budget)}-character budget that leaves translations room to expand. " \
+          "Locales translating past #{limits.fetch(:max_size)} will ship the English #{file_name} instead."
+        )
+      end
+    end
   end
 
   # @param metadata_folder [String] Path to the Fastlane deliver metadata folder
@@ -1418,15 +1619,15 @@ platform :ios do
       whats_new: File.join(source_metadata_folder, 'release_notes.txt'),
       app_store_subtitle: {
         path: File.join(source_metadata_folder, 'subtitle.txt'),
-        comment: 'translators: Subtitle to be displayed below the application name in the Apple App Store. Limit to 30 characters including spaces and commas!'
+        comment: "translators: Subtitle to be displayed below the application name in the Apple App Store. Limit to #{app_store_metadata_max_size('subtitle.txt')} characters including spaces and commas! A translation over that length is dropped, and the locale then ships the English subtitle instead."
       },
       app_store_desc: {
         path: File.join(source_metadata_folder, 'description.txt'),
-        comment: 'translators: Multi-paragraph text used to display in the Apple App Store.'
+        comment: "translators: Multi-paragraph text used to display in the Apple App Store. Limit to #{app_store_metadata_max_size('description.txt')} characters including spaces! A translation over that length is dropped, and the locale then ships the English description instead."
       },
       app_store_keywords: {
         path: File.join(source_metadata_folder, 'keywords.txt'),
-        comment: 'translators: Comma separated Keywords used for Search Engine Optimization in the Apple App Store. Limit to 100 characters including spaces and commas!'
+        comment: "translators: Comma separated Keywords used for Search Engine Optimization in the Apple App Store. Limit to #{app_store_metadata_max_size('keywords.txt')} characters including spaces and commas! A translation over that length is dropped, and the locale then ships the English keywords instead."
       }
     }
   end
@@ -1435,14 +1636,18 @@ platform :ios do
   #
   def app_store_metadata_target_files
     {
-      "v#{release_version_current}-whats-new": {
-        desc: 'release_notes.txt',
-        max_size: 4000
-      },
-      app_store_subtitle: { desc: 'subtitle.txt', max_size: 30 },
-      app_store_desc: { desc: 'description.txt', max_size: 4000 },
-      app_store_keywords: { desc: 'keywords.txt', max_size: 100 }
+      "v#{release_version_current}-whats-new": app_store_metadata_target('release_notes.txt'),
+      app_store_subtitle: app_store_metadata_target('subtitle.txt'),
+      app_store_desc: app_store_metadata_target('description.txt'),
+      app_store_keywords: app_store_metadata_target('keywords.txt')
     }
+  end
+
+  # @param file_name [String] Metadata file name, as keyed in `APP_STORE_METADATA_LIMITS`
+  # @return [Hash] Single target entry expected by `gp_downloadmetadata`
+  #
+  def app_store_metadata_target(file_name)
+    { desc: file_name, max_size: app_store_metadata_max_size(file_name) }
   end
 
   # Downloads localized App Store metadata from a GlotPress project into a platform-specific metadata folder.
@@ -1503,12 +1708,25 @@ platform :ios do
   # @param metadata_path [String] Path to the Fastlane deliver metadata folder for this platform
   # @param screenshots_path [String] Path to the Fastlane deliver screenshots folder for this platform
   # @param with_screenshots [Boolean] If true, will also upload the latest screenshot files to ASC
+  # @param with_release_notes [Boolean] If true, will also upload localized release notes
   #
-  def upload_metadata_to_app_store_connect(platform:, metadata_path:, screenshots_path:, with_screenshots:)
+  def upload_metadata_to_app_store_connect(platform:, metadata_path:, screenshots_path:, with_screenshots:, with_release_notes:)
+    authentication_options = app_store_connect_authentication_options
+
     # Skip screenshots by default. The naming is "with" to make it clear that
     # callers need to opt-in to adding screenshots. The naming of the deliver
     # (upload_to_app_store) parameter, on the other hand, uses the skip verb.
     skip_screenshots = with_screenshots == false
+
+    # Fastlane loads every release_notes.txt in metadata_path and cannot skip only release notes.
+    # Use a filtered copy to upload the remaining metadata without changing the existing release notes.
+    temporary_metadata_path = nil
+    unless with_release_notes
+      temporary_metadata_path = Dir.mktmpdir('pocket-casts-app-store-metadata')
+      FileUtils.cp_r(File.join(metadata_path, '.'), temporary_metadata_path)
+      Dir.glob(File.join(temporary_metadata_path, '**', 'release_notes.txt')).each { |path| FileUtils.rm_f(path) }
+      metadata_path = temporary_metadata_path
+    end
 
     upload_to_app_store(
       app_identifier: APP_BUNDLE_IDENTIFIER_APP_STORE,
@@ -1521,7 +1739,147 @@ platform :ios do
       overwrite_screenshots: true, # won't have effect if `skip_screenshots` is true
       phased_release: true,
       precheck_include_in_app_purchases: false,
-      api_key: app_store_connect_api_key
+      force: is_ci, # Skip interactive verification of HTML preview on CI
+      **authentication_options
+    )
+  ensure
+    FileUtils.remove_entry(temporary_metadata_path) unless temporary_metadata_path.nil?
+  end
+
+  # Picks how `upload_to_app_store` authenticates with App Store Connect.
+  #
+  # CI always uses the App Store Connect API key and fails early if it isn't set. Locally, the key is used
+  # when all its environment variables have a value. Otherwise, no key is passed, so `deliver` asks for an
+  # Apple ID, its password and a two-factor code, and lets you pick a team if the Apple ID has several.
+  #
+  # @return [Hash] The authentication options to pass to `upload_to_app_store`
+  #
+  def app_store_connect_authentication_options
+    if is_ci
+      require_env_vars!(*ASC_API_KEY_ENV_VARS)
+      return { api_key: app_store_connect_api_key }
+    end
+
+    api_key_configured = ASC_API_KEY_ENV_VARS.all? { |key| !ENV.fetch(key, '').strip.empty? }
+    return { api_key: app_store_connect_api_key } if api_key_configured
+
+    UI.important('No App Store Connect API key is set, so you will be asked to sign in to App Store Connect with your Apple ID.')
+    {}
+  end
+
+  # Authenticates Spaceship's App Store Connect API client, choosing the method like `app_store_connect_authentication_options`.
+  #
+  def log_in_to_app_store_connect_api
+    api_key = app_store_connect_authentication_options[:api_key]
+    if api_key.nil?
+      Spaceship::ConnectAPI.login(use_portal: false, use_tunes: true)
+    else
+      Spaceship::ConnectAPI.token = Spaceship::ConnectAPI::Token.from(hash: api_key)
+    end
+  end
+
+  # @return [String] The subtitle in `path`, stripped, after checking it fits the App Clip card
+  #
+  def read_app_clip_subtitle(path)
+    UI.user_error!("App Clip subtitle file not found: #{path}") unless File.exist?(path)
+
+    subtitle = File.read(path).strip
+    UI.user_error!("App Clip subtitle in #{path} is empty.") if subtitle.empty?
+    if subtitle.length > APP_CLIP_SUBTITLE_MAX_LENGTH
+      UI.user_error!("App Clip subtitle in #{path} is #{subtitle.length} characters; the maximum is #{APP_CLIP_SUBTITLE_MAX_LENGTH}.")
+    end
+
+    subtitle
+  end
+
+  # @return [String] The first of `header.png`, `header.jpg` and `header.jpeg` in the App Clip default experience folder
+  #
+  def default_app_clip_header_image_path
+    candidates = %w[png jpg jpeg].map { |ext| File.join(APP_CLIP_DEFAULT_EXPERIENCE_FOLDER, "header.#{ext}") }
+    candidates.find { |path| File.exist?(path) } || candidates.first
+  end
+
+  def validate_app_clip_header_image!(path)
+    UI.user_error!("App Clip header image not found: #{path}. Add it or pass `header_image_path:`.") unless File.exist?(path)
+
+    require 'fastimage'
+    type = FastImage.type(path)
+    UI.user_error!("App Clip header image #{path} must be a PNG or JPEG, not #{type || 'an unknown type'}.") unless %i[png jpeg].include?(type)
+
+    size = FastImage.size(path)
+    return if size == APP_CLIP_HEADER_IMAGE_SIZE
+
+    UI.user_error!("App Clip header image #{path} is #{size&.join('×') || 'of unknown size'}; it must be #{APP_CLIP_HEADER_IMAGE_SIZE.join('×')}.")
+  end
+
+  # @return [Spaceship::ConnectAPI::AppClipDefaultExperience] The version's default experience, created if missing, with action `PLAY`
+  #
+  def upsert_app_clip_default_experience(app_clip:, app_store_version:)
+    experience = app_store_version.app_clip_default_experience
+    attributes = { action: APP_CLIP_DEFAULT_EXPERIENCE_ACTION }
+
+    if experience.nil?
+      UI.message('Creating the App Clip default experience...')
+      return Spaceship::ConnectAPI::AppClipDefaultExperience.create(
+        app_clip_id: app_clip.id,
+        app_store_version_id: app_store_version.id,
+        attributes: attributes
+      )
+    end
+
+    UI.message("Setting the App Clip default experience action to #{APP_CLIP_DEFAULT_EXPERIENCE_ACTION}...")
+    experience.update(attributes: attributes)
+    experience
+  end
+
+  # Sets the subtitle and header image of the default experience for each locale, creating missing localizations.
+  #
+  def upsert_app_clip_default_experience_localizations(experience:, locales:, subtitle:, header_image_path:)
+    existing = Spaceship::ConnectAPI::AppClipDefaultExperienceLocalization
+               .find_all(app_clip_default_experience_id: experience.id, includes: 'appClipHeaderImage')
+               .to_h { |localization| [localization.locale, localization] }
+
+    locales.each do |locale|
+      localization = existing[locale]
+      if localization.nil?
+        UI.message("[#{locale}] Creating localization...")
+        localization = Spaceship::ConnectAPI::AppClipDefaultExperienceLocalization
+                       .create(default_experience_id: experience.id, attributes: { locale: locale, subtitle: subtitle })
+                       .to_models.first
+      elsif localization.subtitle == subtitle
+        UI.message("[#{locale}] Subtitle already up to date.")
+      else
+        UI.message("[#{locale}] Updating subtitle...")
+        localization.update(attributes: { subtitle: subtitle })
+      end
+
+      upload_app_clip_header_image(localization: localization, locale: locale, path: header_image_path)
+    end
+  end
+
+  # Uploads the header image for one localization: reserve, upload, then commit (`AppClipHeaderImage.create`
+  # does all three and waits for processing). An identical image already there is kept; another one is deleted first.
+  #
+  def upload_app_clip_header_image(localization:, locale:, path:)
+    require 'digest'
+    current = localization.app_clip_header_image
+    checksum = Digest::MD5.file(path).hexdigest
+
+    if current
+      if current.source_file_checksum == checksum && current.complete?
+        UI.message("[#{locale}] Header image already up to date.")
+        return
+      end
+
+      UI.message("[#{locale}] Deleting the previous header image...")
+      current.delete!
+    end
+
+    UI.message("[#{locale}] Uploading header image...")
+    Spaceship::ConnectAPI::AppClipHeaderImage.create(
+      app_clip_default_experience_localization_id: localization.id,
+      path: path,
+      wait_for_processing: true
     )
   end
 
@@ -1553,16 +1911,7 @@ platform :ios do
       )
     rescue StandardError => e
       moved_prs = []
-
-      error_message = <<-MESSAGE
-        Error freezing milestone `#{new_version}`: #{e.message}
-
-        - If this is not the first time you are running the release task (e.g. retrying because it failed on first attempt), the milestone might have already been closed and this error is expected.
-        - Otherwise if this is the first you are running the release task for this version, please investigate the error.
-      MESSAGE
-
-      UI.error(error_message)
-      buildkite_annotate(style: 'warning', context: 'error-with-milestone', message: error_message) if is_ci
+      report_milestone_error(error_title: "Error freezing the `#{new_version}` milestone: #{e.message}")
     end
 
     UI.message("Moved the following PRs to milestone #{next_version}: #{moved_prs.join(', ')}")
@@ -1575,6 +1924,21 @@ platform :ios do
                          + moved_prs.map { |pr_num| "[##{pr_num}](https://github.com/#{GITHUB_REPO}/pull/#{pr_num})" }.join(', ')
                      end
     buildkite_annotate(style: moved_prs.empty? ? 'success' : 'warning', context: 'start-code-freeze', message: moved_prs_info) if is_ci
+  end
+
+  # Reports a milestone-related error, both in the logs and — on CI — as a Buildkite annotation,
+  # clarifying that the error is expected when the release task is not being run for the first time.
+  #
+  def report_milestone_error(error_title:)
+    error_message = <<~MESSAGE
+      #{error_title}
+
+      - If this is not the first time you are running the release task (e.g. retrying because it failed on first attempt), the milestone might have already been closed and this error is expected.
+      - Otherwise if this is the first you are running the release task for this version, please investigate the error.
+    MESSAGE
+
+    UI.error(error_message)
+    buildkite_annotate(style: 'warning', context: 'error-with-milestone', message: error_message) if is_ci
   end
 
   # Private helper to create backmerge Pull Requests after new betas or final build
@@ -1752,6 +2116,21 @@ platform :ios do
                     'or delete the branch to then run again the release task.'
 
     buildkite_annotate(style: 'error', context: 'error-checking-branch', message: error_message) if is_ci
+
+    UI.user_error!(error_message)
+  end
+
+  def ensure_no_open_localization_pr!(release_version)
+    localization_pr = Fastlane::Helper::GithubHelper.new(github_token: get_required_env!('GITHUB_TOKEN')).find_pull_request(
+      repository: GITHUB_REPO,
+      base: release_branch_name(release_version),
+      head: translations_and_metadata_branch_name(release_version)
+    )
+    return if localization_pr.nil?
+
+    error_message = "Translations and App Store metadata PR #{localization_pr.html_url} is still open. " \
+                    'Review and merge it, or close it if its changes should not be included, before finalizing.'
+    buildkite_annotate(style: 'error', context: 'error-checking-localization-pr', message: error_message) if is_ci
 
     UI.user_error!(error_message)
   end

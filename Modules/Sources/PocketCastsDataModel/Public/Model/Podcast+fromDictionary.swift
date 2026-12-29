@@ -1,7 +1,8 @@
 import Foundation
+import PocketCastsUtils
 
 extension Podcast {
-    public static func from(podcastJson: [String: Any], podcastInfo: [String: Any], uuid: String, subscribe: Bool, autoDownloads: Int, lastModified: String?, isoFormatter: ISO8601DateFormatter) -> Podcast {
+    public static func from(podcastJson: [String: Any], podcastInfo: [String: Any], uuid: String, subscribe: Bool, autoDownloads: Int, lastModified: String?) -> Podcast {
         let podcast = Podcast()
         podcast.uuid = uuid
         podcast.subscribed = subscribe ? 1 : 0
@@ -40,7 +41,7 @@ extension Podcast {
             }
         }
         if let estimatedNextEpisode = podcastInfo["estimated_next_episode_at"] as? String {
-            podcast.estimatedNextEpisode = isoFormatter.date(from: estimatedNextEpisode)
+            podcast.estimatedNextEpisode = ISO8601DateParser.date(from: estimatedNextEpisode)
         }
         if let frequency = podcastInfo["episode_frequency"] as? String {
             podcast.episodeFrequency = frequency
@@ -65,7 +66,17 @@ extension Podcast {
         if let fundingsJson = podcastJson["fundings"] as? [[String: Any]], let url = fundingsJson.first?["url"] as? String {
             podcast.fundingURL = url
         }
+        podcast.networkListId = networkListId(fromPodcastJson: podcastJson)
 
         return podcast
+    }
+
+    /// The id of the network list a podcast belongs to, read from the `network_list` object of a podcast payload.
+    public static func networkListId(fromPodcastJson podcastJson: [String: Any]) -> String? {
+        guard let listId = (podcastJson["network_list"] as? [String: Any])?["list_id"] as? String, !listId.isEmpty else {
+            return nil
+        }
+
+        return listId
     }
 }

@@ -28,13 +28,13 @@ public protocol ServerSyncDelegate {
 
     // Data required from App during sync
     func isPushEnabled() -> Bool
+    func isNewEpisodeNotificationsEnabled() -> Bool
 
     func defaultPodcastGrouping() -> Int32
     func defaultShowArchived() -> Bool
 
     func uniqueAppId() -> String
     func appVersion() -> String
-    func privateUserAgent() -> String
     func minTimeBetweenProgressSaves() -> Double
     func production() -> Bool
 }

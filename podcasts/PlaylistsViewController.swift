@@ -4,6 +4,7 @@ import UIKit
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import SJUtils
 import Combine
 
 class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
@@ -32,10 +33,9 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         }
     }
 
-    var sourceIndexPath: IndexPath?
-    var snapshot: UIView?
     var previouslyDisplayedDetail = false
     var presentingPlaylistDetail: Bool = false
+    private var playlistToRestore: EpisodeFilter?
 
     private let debounce = Debounce(delay: Constants.defaultDebounceTime)
 
@@ -83,7 +83,7 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         title = L10n.playlists
 
         if !previouslyDisplayedDetail {
-            autoPushPlaylist()
+            playlistToRestore = lastShownPlaylist()
         }
 
         loadingIndicator = ThemeLoadingIndicator()
@@ -97,20 +97,19 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         }
     }
 
-    func autoPushPlaylist() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-
-            if let lastFilterUuid = UserDefaults.standard.string(forKey: Constants.UserDefaults.lastFilterShown), let filter = DataManager.sharedManager.findPlaylist(uuid: lastFilterUuid) {
-                DispatchQueue.main.async {
-                    self.showFilter(filter)
-                }
-            }
+    private func lastShownPlaylist() -> EpisodeFilter? {
+        guard let lastFilterUuid = UserDefaults.standard.string(forKey: Constants.UserDefaults.lastFilterShown) else {
+            return nil
         }
+        return DataManager.shared.findPlaylist(uuid: lastFilterUuid)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+
+        if let playlistToRestore {
+            showFilter(playlistToRestore, animated: false)
+        }
 
         // Invalidate stale playlist metadata cache (>30s) to ensure fresh data on screen entry.
         // This is lightweight and won't block - just clears dictionaries if threshold exceeded.
@@ -165,7 +164,7 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         presentFilterPreview()
     }
 
-    private func presentFilterPreview() {
+    func presentFilterPreview() {
         let createPlaylistVC = NewPlaylistViewController()
         createPlaylistVC.delegate = self
         let navVC = SJUIUtils.navController(for: createPlaylistVC)
@@ -187,13 +186,14 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         changeNavTint(titleColor: AppTheme.navBarTitleColor(), iconsColor: AppTheme.navBarIconsColor())
     }
 
-    func showFilter(_ filter: EpisodeFilter) {
+    func showFilter(_ filter: EpisodeFilter, animated: Bool = true) {
         previouslyDisplayedDetail = true
         presentingPlaylistDetail = true
+        playlistToRestore = nil
 
         let viewController = PlaylistDetailViewController(playlist: filter, delegate: self)
         navigationController?.popToRootViewController(animated: false)
-        navigationController?.pushViewController(viewController, animated: true)
+        navigationController?.pushViewController(viewController, animated: animated)
 
         UserDefaults.standard.set(filter.uuid, forKey: Constants.UserDefaults.lastFilterShown)
     }
@@ -206,7 +206,7 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
 
-            let newData = DataManager.sharedManager.allPlaylists(includeDeleted: false).map { ListPlaylist(playlist: $0) }
+            let newData = DataManager.shared.allPlaylists(includeDeleted: false).map { ListPlaylist(playlist: $0) }
 
             let oldData = self.listPlaylistItems
             let isFirstLoad = self.firstTimeLoading
@@ -216,6 +216,7 @@ class PlaylistsViewController: PCViewController, FilterCreatedDelegate {
                     self.newFilterButton.isHidden = false
                     self.loadingIndicator.stopAnimating()
                     self.firstTimeLoading = false
+                    self.refreshContentUnavailable()
                 }
                 return
             }

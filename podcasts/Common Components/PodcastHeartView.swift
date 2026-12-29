@@ -3,7 +3,6 @@ import PocketCastsDataModel
 import UIKit
 
 class PodcastHeartView: UIView {
-    var podcastColor: UIColor!
     var isShadowHidden: Bool = false {
         didSet {
             shadowView.isHidden = isShadowHidden
@@ -11,8 +10,8 @@ class PodcastHeartView: UIView {
     }
 
     var podcast: Podcast?
-    private var lightPodcastColor = AppTheme.podcastHeartLightGradientColor()
-    private var darkPodcastColor = AppTheme.podcastHeartDarkRedGradientColor()
+    private var lightPodcastColor = AppTheme.podcastHeartLightGradientColor
+    private var darkPodcastColor = AppTheme.podcastHeartDarkRedGradientColor
 
     private var shadowView: UIView!
     private var circleView: UIView!
@@ -38,7 +37,9 @@ class PodcastHeartView: UIView {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        setupViews()
+        MainActor.assumeIsolated {
+            setupViews()
+        }
     }
 
     private func setupViews() {
@@ -76,8 +77,8 @@ class PodcastHeartView: UIView {
 
     func setPodcastColor(podcast: Podcast) {
         self.podcast = podcast
-        let darkColor = ColorManager.darkThemeTintForPodcast(podcast, defaultColor: AppTheme.podcastHeartDarkRedGradientColor())
-        let lightColor = ColorManager.lightThemeTintForPodcast(podcast, defaultColor: AppTheme.podcastHeartLightRedGradientColor())
+        let darkColor = ColorManager.darkThemeTint(for: podcast, defaultColor: AppTheme.podcastHeartDarkRedGradientColor)
+        let lightColor = ColorManager.lightThemeTint(for: podcast, defaultColor: AppTheme.podcastHeartLightRedGradientColor)
         setGradientColors(light:
             lightColor, dark: darkColor)
     }
@@ -91,8 +92,8 @@ class PodcastHeartView: UIView {
     private func updateColors() {
         greyGradientLayer.removeFromSuperlayer()
         colorGradientLayer.removeFromSuperlayer()
-        let darkGreyColor = AppTheme.podcastHeartDarkGradientColor()
-        let lightGreyColor = AppTheme.podcastHeartLightGradientColor()
+        let darkGreyColor = AppTheme.podcastHeartDarkGradientColor
+        let lightGreyColor = AppTheme.podcastHeartLightGradientColor
 
         greyGradientLayer.colors = [darkGreyColor.cgColor, lightGreyColor.cgColor]
         greyGradientLayer.locations = [0, 1.0]

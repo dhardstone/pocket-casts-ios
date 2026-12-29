@@ -1,6 +1,7 @@
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import UIKit
 
 extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelegate {
     private static let disclosureCellId = "DisclosureCell"
@@ -16,7 +17,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
     }
 
     func numberOfSections(in tableView: UITableView) -> Int {
-        return podcast.isEffectsOverridden ? 2 : 1
+        return podcast.overrideGlobalEffects ? 2 : 1
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -112,7 +113,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
             guard let self else { return }
 
             self.podcast.trimSilenceAmount = Int32(level.rawValue)
-            DataManager.sharedManager.save(podcast: self.podcast)
+            DataManager.shared.save(podcast: self.podcast)
 
             self.effectsTable.reloadData()
             AnalyticsPlaybackHelper.shared.currentSource = self.analyticsSource
@@ -134,7 +135,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
     // MARK: - Table Footer Text
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        podcast.isEffectsOverridden ? nil : L10n.settingsCustomMsg
+        podcast.overrideGlobalEffects ? nil : L10n.settingsCustomMsg
     }
 
     func tableView(_ tableView: UITableView, willDisplayFooterView view: UIView, forSection section: Int) {
@@ -147,7 +148,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
         #if APPCLIP
         false
         #else
-        FeatureFlag.customPlaybackSettings.enabled
+        true
         #endif
     }
 
@@ -188,7 +189,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
     }
 
     @objc private func overrideEffectsToggled(_ sender: UISwitch) {
-        podcast.isEffectsOverridden = sender.isOn
+        podcast.overrideGlobalEffects = sender.isOn
         podcast.syncStatus = SyncStatus.notSynced.rawValue
         saveUpdates()
 
@@ -197,7 +198,7 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
 
     private func tableData() -> [[TableRow]] {
         let hasTrimSilence = podcast.trimSilenceAmount > 0
-        if podcast.isEffectsOverridden && hasTrimSilence {
+        if podcast.overrideGlobalEffects && hasTrimSilence {
             return [[.customForPodcast], [.playbackSpeed, .trimSilence, .trimSilenceAmount, .volumeBoost]]
         }
 
@@ -206,11 +207,11 @@ extension PodcastEffectsViewController: UITableViewDataSource, UITableViewDelega
 
     private func saveUpdates() {
         effectsTable.reloadData()
-        DataManager.sharedManager.save(podcast: podcast)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast.uuid)
+        DataManager.shared.save(podcast: podcast)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast.uuid)
 
         // if we're actively playing this episode, let the player know
-        if let episode = PlaybackManager.shared.currentEpisode() as? Episode, podcast.uuid == episode.parentIdentifier() {
+        if let episode = PlaybackManager.shared.currentEpisode as? Episode, podcast.uuid == episode.parentIdentifier() {
             PlaybackManager.shared.effectsChangedExternally()
         }
     }

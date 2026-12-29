@@ -5,14 +5,6 @@ import XCTest
 final class TranscriptManagerTests: XCTestCase {
 
     class MockShowCoordinator: ShowInfoCoordinating {
-        func loadShowNotes(podcastUuid: String, episodeUuid: String) async throws -> String {
-            return ""
-        }
-
-        func loadEpisodeArtworkUrl(podcastUuid: String, episodeUuid: String) async throws -> URL? {
-            return nil
-        }
-
         func loadChapters(podcastUuid: String, episodeUuid: String) async throws -> ([Episode.Metadata.EpisodeChapter]?, [podcasts.PodcastIndexChapter]?, [GeneratedChapter]?) {
             return (nil, nil, nil)
         }
@@ -42,6 +34,16 @@ final class TranscriptManagerTests: XCTestCase {
                 return (transcripts: [], hasGeneratedTranscripts: false, isDisplayingGeneratedTranscript: false)
             }
             let transcript = Episode.Metadata.Transcript(url: transcriptURL.absoluteString, type: "text/vtt", language: nil)
+            return (transcripts: [transcript], hasGeneratedTranscripts: false, isDisplayingGeneratedTranscript: false)
+        }
+    }
+
+    class PlainTextMockShowCoordinator: MockShowCoordinator {
+        override func loadTranscriptsMetadata(podcastUuid: String, episodeUuid: String) async throws -> EpisodeTranscriptData {
+            guard let transcriptURL = Bundle(for: Self.self).url(forResource: "sample", withExtension: "txt") else {
+                return (transcripts: [], hasGeneratedTranscripts: false, isDisplayingGeneratedTranscript: false)
+            }
+            let transcript = Episode.Metadata.Transcript(url: transcriptURL.absoluteString, type: "text/plain", language: nil)
             return (transcripts: [transcript], hasGeneratedTranscripts: false, isDisplayingGeneratedTranscript: false)
         }
     }
@@ -79,5 +81,14 @@ final class TranscriptManagerTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is TranscriptError)
         }
+    }
+
+    func testLoadingPlainTextTranscript() async throws {
+        let manager = TranscriptManager(episodeUUID: UUID().uuidString, podcastUUID: UUID().uuidString, showCoordinator: PlainTextMockShowCoordinator())
+
+        let model = try await manager.loadTranscript()
+
+        XCTAssertTrue(model.attributedText.string.contains("Today I'm speaking with Daniel Kokotajlo."))
+        XCTAssertTrue(model.cues.isEmpty)
     }
 }

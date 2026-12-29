@@ -3,7 +3,7 @@ import PocketCastsUtils
 import UIKit
 
 class AccountViewController: UIViewController, ChangeEmailDelegate {
-    enum TableRow { case upgradeView, changeAvatar, changeEmail, changePassword, upgradeAccount, newsletter, cancelSubscription, logout, deleteAccount, privacyPolicy, termsOfUse, supporterContributions }
+    enum TableRow { case upgradeView, changeAvatar, changeEmail, changePassword, upgradeAccount, newsletter, cancelSubscription, logout, deleteAccount, privacyPolicy, termsOfUse }
     var tableData: [[TableRow]] = [[.changeEmail, .changePassword, .newsletter], [.privacyPolicy, .termsOfUse], [.logout], [.deleteAccount]]
 
     static let newsletterCellId = "NewsletterCellId"
@@ -44,12 +44,8 @@ class AccountViewController: UIViewController, ChangeEmailDelegate {
         let headerView = AccountHeaderView(viewModel: headerViewModel)
 
         let view = headerView.themedUIView
-        if FeatureFlag.newOnboardingUpgrade.enabled {
-            view.backgroundColor = AppTheme.colorForStyle(.primaryUi03, themeOverride: nil)
-            self.tableView.themeStyle =  ThemeStyle.primaryUi03
-        } else {
-            view.backgroundColor = .clear
-        }
+        view.backgroundColor = .clear
+        self.tableView.themeStyle =  ThemeStyle.primaryUi03
 
         return view
     }()
@@ -75,9 +71,6 @@ class AccountViewController: UIViewController, ChangeEmailDelegate {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         title = ""
-        if FeatureFlag.newAccountUpgradePromptFlow.enabled {
-            OnboardingFlow.shared.reset()
-        }
     }
 
     deinit {
@@ -88,7 +81,7 @@ class AccountViewController: UIViewController, ChangeEmailDelegate {
         AppTheme.defaultStatusBarStyle()
     }
 
-    @objc private func subscriptionStatusChanged() {
+    @objc nonisolated private func subscriptionStatusChanged() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 
@@ -131,10 +124,6 @@ class AccountViewController: UIViewController, ChangeEmailDelegate {
         } else {
             var newTableRows: [[TableRow]] = [accountOptions, [.privacyPolicy, .termsOfUse], [.logout], [.deleteAccount]]
 
-            if let subscriptionPodcasts = SubscriptionHelper.subscriptionPodcasts(), !subscriptionPodcasts.isEmpty {
-                newTableRows[0].insert(.supporterContributions, at: 0)
-            }
-
             newTableRows[0].insert(.upgradeView, at: 0)
 
             updateTableRows(newRows: newTableRows)
@@ -163,10 +152,6 @@ class AccountViewController: UIViewController, ChangeEmailDelegate {
 
         ServerSettings.setMarketingOptIn(sender.isOn)
         ServerSettings.syncSettings()
-    }
-
-    @IBAction func learnMoreTapped(_ sender: Any) {
-        NavigationManager.sharedManager.navigateTo(NavigationManager.showPlusMarketingPageKey, data: nil)
     }
 
     @objc func themeDidChange() {

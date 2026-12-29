@@ -6,7 +6,6 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
     private static let switchCellId = "SwitchCell"
     private static let disclosureCellId = "DisclosureCell"
 
-    private var allPodcasts = [Podcast]()
     @IBOutlet var settingsTable: UITableView! {
         didSet {
             settingsTable.register(UINib(nibName: "SwitchCell", bundle: nil), forCellReuseIdentifier: DownloadSettingsViewController.switchCellId)
@@ -94,7 +93,7 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
             let cell = tableView.dequeueReusableCell(withIdentifier: DownloadSettingsViewController.switchCellId, for: indexPath) as! SwitchCell
 
             cell.cellLabel.text = L10n.upNext
-            cell.cellSwitch.isOn = Settings.downloadUpNextEpisodes()
+            cell.cellSwitch.isOn = Settings.downloadUpNextEpisodes
             cell.cellSwitch.removeTarget(self, action: nil, for: UIControl.Event.valueChanged)
             cell.cellSwitch.addTarget(self, action: #selector(downloadUpNextToggled(_:)), for: UIControl.Event.valueChanged)
 
@@ -111,7 +110,7 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
         case .podcastSelection:
             let cell = tableView.dequeueReusableCell(withIdentifier: DownloadSettingsViewController.disclosureCellId, for: indexPath) as! DisclosureCell
 
-            let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+            let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
             let allWithAutoDownloadOn = allPodcasts.filter { $0.autoDownloadOn() }
 
             cell.cellLabel.text = L10n.selectedPodcastCount(allWithAutoDownloadOn.count)
@@ -131,7 +130,7 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
             let cell = tableView.dequeueReusableCell(withIdentifier: DownloadSettingsViewController.disclosureCellId, for: indexPath) as! DisclosureCell
 
             cell.cellLabel.text = L10n.autoDownloadLimitDownloads
-            cell.cellSecondaryLabel.text = Settings.autoDownloadLimits().localizedDescriptionForRow
+            cell.cellSecondaryLabel.text = Settings.autoDownloadLimits.localizedDescriptionForRow
 
             return cell
         case .filterSelection:
@@ -171,15 +170,15 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
             podcastChooserController?.analyticsSource = .downloads
             if let podcastSelectController = podcastChooserController {
                 podcastSelectController.delegate = self
-                let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+                let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
                 podcastSelectController.selectedUuids = allPodcasts.filter { $0.autoDownloadOn() }.map(\.uuid)
                 navigationController?.pushViewController(podcastSelectController, animated: true)
             }
         case .filterSelection:
             let playlistSelectionViewController = PlaylistSelectionViewController()
             playlistSelectionViewController.navigationTitle = L10n.settingsSelectPlaylistsPlural
-            playlistSelectionViewController.allPlaylists = DataManager.sharedManager.allPlaylists(includeDeleted: false)
-            let selectedFilters = DataManager.sharedManager.allPlaylists(includeDeleted: false).compactMap { playlist -> String? in
+            playlistSelectionViewController.allPlaylists = DataManager.shared.allPlaylists(includeDeleted: false)
+            let selectedFilters = DataManager.shared.allPlaylists(includeDeleted: false).compactMap { playlist -> String? in
                 playlist.autoDownloadEpisodes ? playlist.uuid : nil
             }
             playlistSelectionViewController.selectedPlaylists = selectedFilters
@@ -187,14 +186,15 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
                 Analytics.track(.filterAutoDownloadUpdated, properties: ["enabled": true, "source": AnalyticsSource.autoDownloadSettings])
                 playlist.autoDownloadEpisodes = true
                 playlist.autoDownloadLimit = playlist.maxAutoDownloadEpisodes()
-                DataManager.sharedManager.save(playlist: playlist)
-                NotificationCenter.postOnMainThread(notification: Constants.Notifications.playlistChanged, object: playlist)
+                DataManager.shared.save(playlist: playlist)
+                NotificationCenter.default.post(name: Constants.Notifications.playlistChanged, object: playlist)
+                PlaylistManager.checkForAutoDownloads(in: playlist)
             }
             playlistSelectionViewController.playlistUnselected = { playlist in
                 Analytics.track(.filterAutoDownloadUpdated, properties: ["enabled": false, "source": AnalyticsSource.autoDownloadSettings])
                 playlist.autoDownloadEpisodes = false
-                DataManager.sharedManager.save(playlist: playlist)
-                NotificationCenter.postOnMainThread(notification: Constants.Notifications.playlistChanged, object: playlist)
+                DataManager.shared.save(playlist: playlist)
+                NotificationCenter.default.post(name: Constants.Notifications.playlistChanged, object: playlist)
             }
             playlistSelectionViewController.didChangePlaylist = {
                 Analytics.track(.settingsAutoDownloadFiltersChanged)
@@ -205,8 +205,8 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
             let picker = OptionsPicker(title: L10n.autoDownloadLimitAutoDownloads)
             let limitOptions = AutoDownloadLimit.allCases
             for limit in limitOptions {
-                let selectAction = OptionAction(label: limit.localizedDescriptionForOption, selected: Settings.autoDownloadLimits() == limit) {
-                    Settings.setAutoDownloadLimits(limit)
+                let selectAction = OptionAction(label: limit.localizedDescriptionForOption, selected: Settings.autoDownloadLimits == limit) {
+                    Settings.autoDownloadLimits = limit
                     tableView.reloadData()
                 }
                 picker.addAction(action: selectAction)
@@ -221,7 +221,7 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
 
     @objc func podcastUpdated(_ notification: Notification) {
         guard let podcastChooserController else { return }
-        let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+        let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
         podcastChooserController.selectedUuids = allPodcasts.filter { $0.autoDownloadOn() }.map(\.uuid)
         podcastChooserController.selectedUuidsUpdated = true
     }
@@ -230,19 +230,19 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
 
     func bulkSelectionChange(selected: Bool) {
         let setting: AutoDownloadSetting = selected ? .latest : .off
-        DataManager.sharedManager.setDownloadSettingForAllPodcasts(setting: setting)
-        let allPodcastsChanged = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-        allPodcastsChanged.forEach { NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: $0.uuid) }
+        DataManager.shared.setDownloadSettingForAllPodcasts(setting: setting)
+        let allPodcastsChanged = DataManager.shared.allPodcasts(includeUnsubscribed: false)
+        allPodcastsChanged.forEach { NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: $0.uuid) }
     }
 
     func podcastSelected(podcast: String) {
-        DataManager.sharedManager.savePodcastDownloadSetting(.latest, podcastUuid: podcast)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast)
+        DataManager.shared.savePodcastDownloadSetting(.latest, podcastUuid: podcast)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast)
     }
 
     func podcastUnselected(podcast: String) {
-        DataManager.sharedManager.savePodcastDownloadSetting(.off, podcastUuid: podcast)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast)
+        DataManager.shared.savePodcastDownloadSetting(.off, podcastUuid: podcast)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast)
     }
 
     func didChangePodcasts(numberSelected: Int) {
@@ -262,7 +262,7 @@ class DownloadSettingsViewController: PCViewController, UITableViewDataSource, U
     }
 
     @objc private func downloadUpNextToggled(_ slider: UISwitch) {
-        Settings.setDownloadUpNextEpisodes(slider.isOn)
+        Settings.downloadUpNextEpisodes = slider.isOn
 
         settingsTable.reloadData()
     }

@@ -1,6 +1,7 @@
 import UIKit
 import PocketCastsUtils
 
+@MainActor
 protocol PCSearchBarDelegate: AnyObject {
     func searchDidBegin()
     func searchDidEnd()
@@ -40,9 +41,13 @@ class PCSearchBarController: UIViewController {
     private static let pillBottomInset: CGFloat = 16
 
     static var defaultHeight: CGFloat {
+        height(compatibleWith: nil)
+    }
+
+    static func height(compatibleWith traitCollection: UITraitCollection?) -> CGFloat {
         let metric = UIFontMetrics(forTextStyle: .largeTitle)
         let base = pillHeight + pillBottomInset
-        return max(base, metric.scaledValue(for: base))
+        return max(base, metric.scaledValue(for: base, compatibleWith: traitCollection))
     }
 
     static let peekAmountBeforeAutoOpen: CGFloat = 20
@@ -75,8 +80,6 @@ class PCSearchBarController: UIViewController {
 
     var backgroundColorOverride: UIColor?
 
-    var startWithToolbarHidden = true
-
     weak var searchDelegate: PCSearchBarDelegate?
 
     private var isVisible = false
@@ -84,6 +87,11 @@ class PCSearchBarController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         updateColors()
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: PCSearchBarController, _) in
+            controller.updateSize()
+        }
+
         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(searchRequest), name: Constants.Notifications.podcastSearchRequest, object: nil)
         updateSize()
@@ -221,18 +229,12 @@ class PCSearchBarController: UIViewController {
 
     private func updateSize() {
         let metric = UIFontMetrics(forTextStyle: .largeTitle)
-        let imageSize = max(16, metric.scaledValue(for: 16))
+        let imageSize = max(16, metric.scaledValue(for: 16, compatibleWith: traitCollection))
         searchIcon.updateSizeConstraints(to: imageSize)
 
-        let clearSearchSize = max(22, metric.scaledValue(for: 22))
+        let clearSearchSize = max(22, metric.scaledValue(for: 22, compatibleWith: traitCollection))
         clearSearchBtn.updateSizeConstraints(to: clearSearchSize)
 
-        view.updateSizeConstraints(to: Self.defaultHeight)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else { return }
-        updateSize()
+        view.updateSizeConstraints(to: Self.height(compatibleWith: traitCollection))
     }
 }

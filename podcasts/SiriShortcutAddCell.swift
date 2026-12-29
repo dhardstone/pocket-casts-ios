@@ -27,20 +27,13 @@ class SiriShortcutAddCell: ThemeableCell {
         updateSize()
     }
 
-    func populateFrom(filter: EpisodeFilter) {
-        titleLabel.text = filter.playlistName
-        iconView.image = filter.iconImage()
-        iconView.tintColor = filter.playlistColor()
-        podcastImage.isHidden = true
-        iconView.isHidden = false
-        updateSize()
-    }
+    override func awakeFromNib() {
+        super.awakeFromNib()
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
+        MainActor.assumeIsolated {
+            _ = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SiriShortcutAddCell, _) in
+                view.updateSize()
+            }
         }
     }
 

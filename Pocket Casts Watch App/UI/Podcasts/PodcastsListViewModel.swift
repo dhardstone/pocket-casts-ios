@@ -3,6 +3,7 @@ import Foundation
 import PocketCastsDataModel
 import SwiftUI
 
+@MainActor
 class PodcastsListViewModel: ObservableObject {
     @Published var gridItems = [HomeGridItem]()
     @Published var sortOrder: LibrarySort {
@@ -27,6 +28,6 @@ class PodcastsListViewModel: ObservableObject {
     }
 
     func countOfPodcastsInFolder(_ folder: Folder) -> Int {
-        DataManager.sharedManager.countOfPodcastsInFolder(folder: folder)
+        DataManager.shared.countOfPodcastsInFolder(folder: folder)
     }
 }

@@ -16,7 +16,7 @@ class SourceInterfaceModel: ObservableObject {
 
     @Published var usernameLabel: String = L10n.signedOut
 
-    private var refreshTimedActionHelper = TimedActionHelper()
+    private var refreshTimer: Timer?
 
     func willActivate() {
         addObservers()
@@ -25,8 +25,8 @@ class SourceInterfaceModel: ObservableObject {
     }
 
     func handleDataUpdated() {
-        guard !refreshTimedActionHelper.isTimerValid() else {
-            refreshTimedActionHelper.cancelTimer()
+        if let refreshTimer, refreshTimer.isValid {
+            refreshTimer.invalidate()
             RefreshManager.shared.refreshPodcasts(forceEvenIfRefreshedRecently: false)
             return
         }
@@ -127,7 +127,7 @@ class SourceInterfaceModel: ObservableObject {
     }
 
     private func nowPlayingEpisodesMatchOnBothSources() -> Bool {
-        let watchCurrentEpisode = PlaybackManager.shared.currentEpisode()
+        let watchCurrentEpisode = PlaybackManager.shared.currentEpisode
         let phoneCurrentEpisode = WatchDataManager.playingEpisode()
         if watchCurrentEpisode?.uuid == phoneCurrentEpisode?.uuid {
             if watchCurrentEpisode?.playedUpTo == phoneCurrentEpisode?.playedUpTo {
@@ -141,15 +141,24 @@ class SourceInterfaceModel: ObservableObject {
         WKInterfaceDevice.current().play(.success)
         SessionManager.shared.requestData()
 
-        refreshTimedActionHelper.startTimer(for: 5.seconds, action: {
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.seconds, repeats: false) { _ in
             RefreshManager.shared.refreshPodcasts(forceEvenIfRefreshedRecently: true)
-        })
+        }
 
         lastRefreshLabel = L10n.refreshing
     }
 
     func refreshAccountTapped() {
         WKInterfaceDevice.current().play(.success)
+
+        // A signed-in watch only needs a fresh subscription status. Signing out first would leave it
+        // signed out whenever the login that follows fails, e.g. away from the phone or with no connection.
+        if SyncManager.isUserLoggedIn() {
+            WatchSyncManager.shared.checkSubscriptionStatus()
+            return
+        }
+
         SyncManager.signout()
         WatchSyncManager.shared.loginAndRefreshIfRequired()
     }

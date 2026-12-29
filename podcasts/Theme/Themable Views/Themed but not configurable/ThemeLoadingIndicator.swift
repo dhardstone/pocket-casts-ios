@@ -4,8 +4,10 @@ class ThemeLoadingIndicator: UIActivityIndicatorView {
     override func awakeFromNib() {
         super.awakeFromNib()
 
-        NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
-        setThemeColor()
+        MainActor.assumeIsolated {
+            NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
+            setThemeColor()
+        }
     }
 
     @objc private func themeDidChange() {
@@ -13,7 +15,7 @@ class ThemeLoadingIndicator: UIActivityIndicatorView {
     }
 
     private func setThemeColor() {
-        color = AppTheme.loadingActivityColor()
+        color = AppTheme.loadingActivityColor
     }
 
     deinit {

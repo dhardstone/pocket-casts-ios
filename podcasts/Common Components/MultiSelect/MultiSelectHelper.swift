@@ -2,12 +2,13 @@ import Foundation
 @preconcurrency import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import UIKit
 
 @MainActor
-class MultiSelectHelper {
+enum MultiSelectHelper {
     // MARK: - Action Helpers
 
-    class func performAction(_ action: MultiSelectAction, actionDelegate: MultiSelectActionDelegate, view: UIView? = nil) {
+    static func performAction(_ action: MultiSelectAction, actionDelegate: MultiSelectActionDelegate, view: UIView? = nil) {
         AnalyticsEpisodeHelper.shared.currentSource = actionDelegate.multiSelectViewSource
 
         switch action {
@@ -48,7 +49,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func starEpisodes(actionDelegate: MultiSelectActionDelegate, star: Bool) {
+    private static func starEpisodes(actionDelegate: MultiSelectActionDelegate, star: Bool) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes().compactMap { $0 as? Episode }
         if star {
             let status = selectedEpisodes.count == 1 ? L10n.multiSelectStarringEpisodesSingular : L10n.multiSelectStarringEpisodesPluralFormat(selectedEpisodes.count.localized())
@@ -67,7 +68,7 @@ class MultiSelectHelper {
         count == 1 ? L10n.multiSelectDeleteFileMessageSingular : L10n.multiSelectDeleteFileMessagePlural(count.localized())
     }
 
-    private class func delete(actionDelegate: MultiSelectActionDelegate) {
+    private static func delete(actionDelegate: MultiSelectActionDelegate) {
         guard let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes() as? [UserEpisode] else { return }
 
         let downloadedEpisodes = selectedEpisodes.filter { $0.downloaded(pathFinder: DownloadManager.shared) }
@@ -118,7 +119,7 @@ class MultiSelectHelper {
         actionDelegate.multiSelectPresentingViewController().present(alert, animated: true)
     }
 
-    private class func archiveEpisodes(actionDelegate: MultiSelectActionDelegate) {
+    private static func archiveEpisodes(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes().compactMap { $0 as? Episode }
         let selectedUserEpisodes = actionDelegate.multiSelectedBaseEpisodes().compactMap { $0 as? UserEpisode }
         let status = selectedEpisodes.count == 1 ? L10n.multiSelectArchivingEpisodesSingular : L10n.multiSelectArchivingEpisodesPluralFormat(selectedEpisodes.count.localized())
@@ -130,7 +131,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func unarchiveEpisodes(actionDelegate: MultiSelectActionDelegate) {
+    private static func unarchiveEpisodes(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes().compactMap { $0 as? Episode }
         let status = selectedEpisodes.count == 1 ? L10n.multiSelectUnarchivingEpisodesSingular : L10n.multiSelectUnarchivingEpisodesPluralFormat(selectedEpisodes.count.localized())
         actionDelegate.multiSelectActionBegan(status: status)
@@ -140,7 +141,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func playEpisodes(actionDelegate: MultiSelectActionDelegate, toTop: Bool) {
+    private static func playEpisodes(actionDelegate: MultiSelectActionDelegate, toTop: Bool) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         var episodesToAdd = selectedEpisodes
         let statusTime = Date()
@@ -168,7 +169,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func markAsPlayedEpisodes(actionDelegate: MultiSelectActionDelegate) {
+    private static func markAsPlayedEpisodes(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         let status = selectedEpisodes.count == 1 ? L10n.multiSelectMarkEpisodesPlayedSingular : L10n.multiSelectMarkEpisodesPlayedPluralFormat(selectedEpisodes.count.localized())
         actionDelegate.multiSelectActionBegan(status: status)
@@ -179,7 +180,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func markAsUnplayedEpisodes(actionDelegate: MultiSelectActionDelegate) {
+    private static func markAsUnplayedEpisodes(actionDelegate: MultiSelectActionDelegate) {
         let selectedArchiveEpisodes = actionDelegate.multiSelectedBaseEpisodes().compactMap { $0 as? Episode }
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         let status = selectedEpisodes.count == 1 ? L10n.multiSelectMarkEpisodesUnplayedSingular : L10n.multiSelectMarkEpisodesUnplayedPluralFormat(selectedEpisodes.count.localized())
@@ -192,7 +193,7 @@ class MultiSelectHelper {
         }
     }
 
-    private class func downloadOrQueueEpisodes(actionDelegate: MultiSelectActionDelegate) {
+    private static func downloadOrQueueEpisodes(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
 
         let downloadableEpisodes = selectedEpisodes.filter { !$0.downloading() && !$0.queued() && !$0.downloaded(pathFinder: DownloadManager.shared) }
@@ -238,10 +239,10 @@ class MultiSelectHelper {
             confirmPicker.addAttributedDescriptiveActions(title: L10n.notOnWifi, message: warningMessage, icon: "option-alert", actions: [downloadAction, queueAction])
         }
 
-        confirmPicker.present()
+        confirmPicker.present(from: actionDelegate.multiSelectPresentingViewController())
     }
 
-    private class func downloadEpisodes(_ episodes: [BaseEpisode], actionDelegate: MultiSelectActionDelegate) {
+    private static func downloadEpisodes(_ episodes: [BaseEpisode], actionDelegate: MultiSelectActionDelegate) {
         Task.detached {
             var queuedEpisodes = 0
             for episode in episodes {
@@ -257,7 +258,7 @@ class MultiSelectHelper {
         AnalyticsEpisodeHelper.shared.bulkDownloadEpisodes(episodes: episodes)
     }
 
-    private class func queueEpisodes(_ episodes: [BaseEpisode], actionDelegate: MultiSelectActionDelegate) {
+    private static func queueEpisodes(_ episodes: [BaseEpisode], actionDelegate: MultiSelectActionDelegate) {
         Task.detached {
             var queuedEpisodes = 0
             for episode in episodes {
@@ -273,38 +274,41 @@ class MultiSelectHelper {
         AnalyticsEpisodeHelper.shared.bulkDownloadEpisodes(episodes: episodes)
     }
 
-    private class func removeDownload(actionDelegate: MultiSelectActionDelegate) {
+    private static func removeDownload(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         let status = selectedEpisodes.count == 1 ? L10n.multiSelectRemoveDownloadSingular : L10n.multiSelectRemoveDownloadsPluralFormat(selectedEpisodes.count.localized())
         actionDelegate.multiSelectActionBegan(status: status)
 
         Task.detached {
-            EpisodeManager.removeDownloadForEpisodes(selectedEpisodes)
+            let removedAll = EpisodeManager.removeDownload(for: selectedEpisodes)
             await actionDelegate.multiSelectActionCompleted()
+            if !removedAll {
+                await MainActor.run { Toast.show(L10n.playerEpisodeDownloadKept) }
+            }
         }
     }
 
-    private class func moveToTop(actionDelegate: MultiSelectActionDelegate) {
-        guard let selectedPlayListEpisodes = actionDelegate.multiSelectedPlayListEpisodes() else {
+    private static func moveToTop(actionDelegate: MultiSelectActionDelegate) {
+        guard let selectedUpNextEpisodes = actionDelegate.multiSelectedUpNextEpisodes() else {
             actionDelegate.multiSelectActionCompleted()
             return
         }
-        PlaybackManager.shared.queue.bulkMove(selectedPlayListEpisodes, toTop: true)
+        PlaybackManager.shared.queue.bulkMove(selectedUpNextEpisodes, toTop: true)
         actionDelegate.multiSelectActionCompleted()
     }
 
-    private class func moveToBottom(actionDelegate: MultiSelectActionDelegate) {
-        guard let selectedPlayListEpisodes = actionDelegate.multiSelectedPlayListEpisodes() else {
+    private static func moveToBottom(actionDelegate: MultiSelectActionDelegate) {
+        guard let selectedUpNextEpisodes = actionDelegate.multiSelectedUpNextEpisodes() else {
             actionDelegate.multiSelectActionCompleted()
             return
         }
-        PlaybackManager.shared.queue.bulkMove(selectedPlayListEpisodes, toTop: false)
+        PlaybackManager.shared.queue.bulkMove(selectedUpNextEpisodes, toTop: false)
         actionDelegate.multiSelectActionCompleted()
     }
 
-    private class func removeFromUpNext(actionDelegate: MultiSelectActionDelegate) {
+    private static func removeFromUpNext(actionDelegate: MultiSelectActionDelegate) {
         let selectedUuids: [String]
-        if let playlistUuids = actionDelegate.multiSelectedPlayListEpisodes()?.map(\.episodeUuid) {
+        if let playlistUuids = actionDelegate.multiSelectedUpNextEpisodes()?.map(\.episodeUuid) {
             selectedUuids = playlistUuids
         } else {
             // Outside the Up Next screen there are no playlist episodes, so fall back to
@@ -317,7 +321,7 @@ class MultiSelectHelper {
         actionDelegate.multiSelectActionCompleted()
     }
 
-    private class func share(actionDelegate: MultiSelectActionDelegate, view: UIView?) {
+    private static func share(actionDelegate: MultiSelectActionDelegate, view: UIView?) {
         guard let episode = actionDelegate.multiSelectedBaseEpisodes().first as? Episode else {
             return
         }
@@ -336,7 +340,7 @@ class MultiSelectHelper {
         )
     }
 
-    private class func addToPlaylist(actionDelegate: MultiSelectActionDelegate) {
+    private static func addToPlaylist(actionDelegate: MultiSelectActionDelegate) {
         let allSelected = actionDelegate.multiSelectedBaseEpisodes()
         let episodes = allSelected.compactMap { $0 as? Episode }
 
@@ -357,11 +361,14 @@ class MultiSelectHelper {
 
         let presentingVC = actionDelegate.multiSelectPresentingViewController()
         let chooser = ManualPlaylistsChooserViewController(episodes: episodes, analyticsSource: "multi_select")
+        chooser.onCompletion = { [weak actionDelegate] in
+            actionDelegate?.multiSelectActionCompleted()
+        }
         let navController = UINavigationController(rootViewController: chooser)
         presentingVC.present(navController, animated: true)
     }
 
-    private class func removeListeningHistory(actionDelegate: MultiSelectActionDelegate) {
+    private static func removeListeningHistory(actionDelegate: MultiSelectActionDelegate) {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         EpisodeManager.removeListeningHistory(episodes: selectedEpisodes)
         actionDelegate.multiSelectActionCompleted()
@@ -370,13 +377,13 @@ class MultiSelectHelper {
 
     // MARK: - Selection Helpers
 
-    class func shouldSelectAll(onCount: Int, totalCount: Int) -> Bool {
+    static func shouldSelectAll(onCount: Int, totalCount: Int) -> Bool {
         onCount < totalCount
     }
 
     // MARK: - Inverse Actions
 
-    class func starredAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
+    static func starredAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         for baseEpisode in selectedEpisodes {
             if let episode = baseEpisode as? Episode, !episode.keepEpisode {
@@ -386,7 +393,7 @@ class MultiSelectHelper {
         return .unstar
     }
 
-    class func archiveAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
+    static func archiveAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         for baseEpisode in selectedEpisodes {
             if let episode = baseEpisode as? Episode, !episode.archived {
@@ -396,7 +403,7 @@ class MultiSelectHelper {
         return .unarchive
     }
 
-    class func downloadAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
+    static func downloadAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
 
         for episode in selectedEpisodes {
@@ -407,7 +414,7 @@ class MultiSelectHelper {
         return .removeDownload
     }
 
-    class func markAsPlayedAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
+    static func markAsPlayedAction(actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
         let selectedEpisodes = actionDelegate.multiSelectedBaseEpisodes()
         for episode in selectedEpisodes {
             if !episode.played() {
@@ -417,7 +424,7 @@ class MultiSelectHelper {
         return .markAsUnplayed
     }
 
-    class func invertActionIfRequired(action: MultiSelectAction, actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
+    static func invertActionIfRequired(action: MultiSelectAction, actionDelegate: MultiSelectActionDelegate) -> MultiSelectAction {
         if action == .star {
             return MultiSelectHelper.starredAction(actionDelegate: actionDelegate)
         } else if action == .archive {

@@ -20,6 +20,15 @@ class SyncSettingsTask: ApiBaseTask, @unchecked Sendable {
             if ServerSettings.marketingOptInNeedsSyncing() {
                 settingsRequest.settings.marketingOptIn.value = ServerSettings.marketingOptIn()
             }
+            if ServerSettings.audioOnlyNeedsSyncing() {
+                settingsRequest.settings.audioOnly.value = ServerSettings.audioOnly()
+            }
+            if ServerSettings.disableAiChaptersNeedsSyncing() {
+                settingsRequest.settings.disableAiChapters.value = ServerSettings.disableAiChapters()
+            }
+            if ServerSettings.showWhatsNewDotNeedsSyncing() {
+                settingsRequest.settings.showWhatsNewDot.value = ServerSettings.showWhatsNewDot()
+            }
             if SubscriptionHelper.subscriptionGiftAcknowledgementNeedsSyncing() {
                 settingsRequest.settings.freeGiftAcknowledgement.value = SubscriptionHelper.subscriptionGiftAcknowledgement()
             }
@@ -63,6 +72,18 @@ class SyncSettingsTask: ApiBaseTask, @unchecked Sendable {
                 ServerSettings.setMarketingOptIn(marketingOptIn)
             }
 
+            if settings.audioOnly.changed.value {
+                ServerSettings.setAudioOnly(settings.audioOnly.value.value)
+            }
+
+            if settings.disableAiChapters.changed.value {
+                ServerSettings.setDisableAiChapters(settings.disableAiChapters.value.value)
+            }
+
+            if settings.showWhatsNewDot.changed.value {
+                ServerSettings.setShowWhatsNewDot(settings.showWhatsNewDot.value.value, syncChange: false)
+            }
+
             if settings.freeGiftAcknowledgement.changed.value {
                 let acknowledgement = settings.freeGiftAcknowledgement.value.value
                 SubscriptionHelper.setSubscriptionGiftAcknowledgement(acknowledgement)
@@ -77,6 +98,9 @@ class SyncSettingsTask: ApiBaseTask, @unchecked Sendable {
             ServerSettings.setSkipBackSynced()
             ServerSettings.setSkipForwardSynced()
             ServerSettings.marketingOptInSynced()
+            ServerSettings.audioOnlySynced()
+            ServerSettings.disableAiChaptersSynced()
+            ServerSettings.showWhatsNewDotSynced()
             ServerSettings.setHomeGridSortOrderSynced()
             SubscriptionHelper.subscriptionGiftAcknowledgementSynced()
         } catch {

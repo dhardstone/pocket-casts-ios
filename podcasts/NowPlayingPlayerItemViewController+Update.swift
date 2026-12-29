@@ -8,6 +8,7 @@ extension NowPlayingPlayerItemViewController {
     func addObservers() {
         addCustomObserver(Constants.Notifications.playbackProgress, selector: #selector(progressUpdated))
         addCustomObserver(Constants.Notifications.episodeDurationChanged, selector: #selector(progressUpdated))
+        addCustomObserver(Constants.Notifications.chapterSelectionChanged, selector: #selector(progressUpdated))
         addCustomObserver(Constants.Notifications.playbackStarted, selector: #selector(update(notification:)))
         addCustomObserver(Constants.Notifications.playbackPaused, selector: #selector(update(notification:)))
         addCustomObserver(Constants.Notifications.playbackTrackChanged, selector: #selector(playbackTrackChanged))
@@ -38,16 +39,16 @@ extension NowPlayingPlayerItemViewController {
     @objc private func videoPlaybackEngineSwitched() {
         // Video may have been detected at runtime (e.g. an HLS stream) or toggled via the shelf,
         // so refresh to reveal or hide the view accordingly.
-        if PlaybackManager.shared.shouldRenderVideo() {
+        if PlaybackManager.shared.shouldRenderVideo {
             floatingVideoView.player = PlaybackManager.shared.internalPlayerForVideoPlayback()
         }
         update(notification: nil)
     }
 
     @objc func update(notification: NSNotification?) {
-        guard let playingEpisode = PlaybackManager.shared.currentEpisode() else { return }
+        guard let playingEpisode = PlaybackManager.shared.currentEpisode else { return }
 
-        if PlaybackManager.shared.shouldRenderVideo() {
+        if PlaybackManager.shared.shouldRenderVideo {
             if floatingVideoView.isHidden {
                 floatingVideoView.isHidden = false
                 floatingVideoView.player = PlaybackManager.shared.internalPlayerForVideoPlayback()
@@ -59,6 +60,10 @@ extension NowPlayingPlayerItemViewController {
             floatingVideoView.isHidden = true
             episodeImage.alpha = 1.0
             episodeImage.layer.opacity = 1
+            // The player-open zoom transition (PlayerZoomAnimator) leaves the artwork subview at
+            // alpha 0 when the player opens with video showing, since the video covers it. Restore it
+            // here so the cover art reappears once video is turned off.
+            artworkImageView.alpha = 1
             if wasShowingVideo {
                 // The artwork slot was invisible while the video was showing, so its aspect-fit
                 // subview may not have been laid out yet. Force a pass so the artwork (reloaded at
@@ -73,8 +78,8 @@ extension NowPlayingPlayerItemViewController {
         let skipFwdAmount = Settings.skipForwardTime
         skipFwdBtn.skipAmount = skipFwdAmount
 
-        updatePlayPauseButton(isPlaying: PlaybackManager.shared.playing())
-        updateUpTo(upTo: PlaybackManager.shared.currentTime(), duration: PlaybackManager.shared.duration(), moveSlider: true)
+        updatePlayPauseButton(isPlaying: PlaybackManager.shared.isPlaying)
+        updateUpTo(upTo: PlaybackManager.shared.currentTime, duration: PlaybackManager.shared.duration, moveSlider: true)
         reloadShelfActions()
         updateChaptersControls()
         updateChapterInfo()
@@ -85,13 +90,13 @@ extension NowPlayingPlayerItemViewController {
             updateError()
         }
         if !showingCustomImage {
-            ImageManager.sharedManager.loadImage(episode: playingEpisode, imageView: artworkImageView, size: .page)
+            ImageManager.shared.loadImage(episode: playingEpisode, imageView: artworkImageView, size: .page)
         }
     }
 
     private func updateColors() {
         let backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        view.backgroundColor = backgroundColor
+        view.backgroundColor = usesLargeScreenStyle ? .clear : backgroundColor
         playPauseBtn.playButtonColor = backgroundColor
 
         let buttonColor = ThemeColor.playerContrast01()
@@ -108,7 +113,7 @@ extension NowPlayingPlayerItemViewController {
         timeSlider.popupTextColor = ThemeColor.playerContrast01()
 
         #if !APPCLIP
-        chromecastBtn.activeTintColor = highlightColor
+        chromecastBtn.activeTintColor = activeShelfButtonTintColor
         #endif
     }
 
@@ -117,15 +122,11 @@ extension NowPlayingPlayerItemViewController {
     }
 
     @objc func updateChapterInfo() {
-        updateChapterInfoWithChapters(PlaybackManager.shared.currentChapters())
-    }
-
-    private func updateChapterInfoForTime(_ time: TimeInterval) {
-        updateChapterInfoWithChapters(PlaybackManager.shared.chaptersForTime(time: time))
+        updateChapterInfoWithChapters(PlaybackManager.shared.currentChapters)
     }
 
     private func updateChapterInfoWithChapters(_ chapters: Chapters) {
-        guard let playingEpisode = PlaybackManager.shared.currentEpisode() else { return }
+        guard let playingEpisode = PlaybackManager.shared.currentEpisode else { return }
         if let visibleChapter = chapters.visibleChapter, PlaybackManager.shared.chapterCount() != 0 {
             episodeInfoView.isHidden = true
             chapterInfoView.isHidden = false
@@ -142,7 +143,7 @@ extension NowPlayingPlayerItemViewController {
                 artworkImageView.accessibilityLabel = L10n.playerArtwork(chapterName.text ?? "")
             } else if showingCustomImage {
                 showingCustomImage = false
-                ImageManager.sharedManager.loadImage(episode: playingEpisode, imageView: artworkImageView, size: .page)
+                ImageManager.shared.loadImage(episode: playingEpisode, imageView: artworkImageView, size: .page)
                 artworkImageView.accessibilityLabel = L10n.playerArtwork(playingEpisode.title ?? "")
             }
             chapterLink.isHidden = chapters.url == nil
@@ -161,14 +162,18 @@ extension NowPlayingPlayerItemViewController {
             return
         }
 
-        let remainingTime = chapter.duration + chapter.startTime.seconds - playheadPosition
+        // Current-chapter detection keys off the raw `startTime`, so the playhead
+        // can be inside the chapter's reference window but before its resolved
+        // playback start — clamp to [0, duration] so the ring can't run backwards
+        // or overshoot.
+        let remainingTime = min(chapter.duration, max(0, chapter.duration + chapter.effectiveStartTime - playheadPosition))
         chapterTimeLeftLabel.text = TimeFormatter.shared.singleUnitFormattedShortestTime(time: remainingTime)
         let percentageCompleted = 1 - (remainingTime / chapter.duration)
         chapterProgress.startingAngle = CGFloat((percentageCompleted * 360) - 90)
     }
 
     func updateChapterProgress() {
-        updateChapterProgress(for: PlaybackManager.shared.currentChapters().visibleChapter, playheadPosition: PlaybackManager.shared.currentTime())
+        updateChapterProgress(for: PlaybackManager.shared.currentChapters.visibleChapter, playheadPosition: PlaybackManager.shared.currentTime)
     }
 
     private func updateTimeLabels(upTo: TimeInterval, remaining: TimeInterval) {
@@ -177,7 +182,7 @@ extension NowPlayingPlayerItemViewController {
     }
 
     func updateUpTo(upTo: TimeInterval, duration: TimeInterval, moveSlider: Bool) {
-        let remaining = max(0, duration - upTo)
+        let remaining = max(0, duration - upTo - PlaybackManager.shared.deselectedChapterDuration(after: upTo))
         updateTimeLabels(upTo: upTo, remaining: remaining)
         updateChapterInfoWithChapters(PlaybackManager.shared.chaptersForTime(time: upTo))
 
@@ -187,7 +192,7 @@ extension NowPlayingPlayerItemViewController {
             timeSlider.currentTime = upTo
         }
 
-        timeSlider.indeterminant = PlaybackManager.shared.buffering() && PlaybackManager.shared.playing()
+        timeSlider.indeterminant = PlaybackManager.shared.isBuffering && PlaybackManager.shared.isPlaying
     }
 
     var isErrorVisible: Bool {
@@ -199,7 +204,7 @@ extension NowPlayingPlayerItemViewController {
             hideError()
             return
         }
-        guard PlaybackManager.shared.currentEpisode() != nil,
+        guard PlaybackManager.shared.currentEpisode != nil,
               let error = PlaybackManager.shared.activeError else {
             hideError()
             return
@@ -233,7 +238,7 @@ extension NowPlayingPlayerItemViewController {
 
     func hideError() {
         // Move error out
-        errorBottomSpacing.constant = -48
+        errorBottomSpacing.constant = -64
         playerBottomSpacing.constant = 30
         UIView.animate(withDuration: 0.3,
                        delay: 0,
@@ -258,7 +263,7 @@ extension NowPlayingPlayerItemViewController {
     }
 
     func updateProvisionalChapterInfoForTime(time: TimeInterval) {
-        guard let playingEpisode = PlaybackManager.shared.currentEpisode() else { return }
+        guard let playingEpisode = PlaybackManager.shared.currentEpisode else { return }
 
         if PlaybackManager.shared.chapterCount() == 0 {
             return
@@ -268,7 +273,6 @@ extension NowPlayingPlayerItemViewController {
         if chapters.count > 0 {
             episodeName.text = !chapters.title.isEmpty ? chapters.title : playingEpisode.displayableTitle()
             updateChapterProgress(for: chapters.visibleChapter, playheadPosition: time)
-            updateUpTo(upTo: time, duration: chapters.duration, moveSlider: false)
             chapterCounter.text = L10n.playerChapterCount((chapters.index + 1).localized(), PlaybackManager.shared.chapterCount().localized())
         }
     }
@@ -290,9 +294,9 @@ extension NowPlayingPlayerItemViewController {
     // MARK: - Progress
 
     @objc func progressUpdated() {
-        if timeSlider.isScrubbing() || PlaybackManager.shared.isSeeking() { return }
+        if timeSlider.isScrubbing() || PlaybackManager.shared.isSeeking { return }
 
-        updateUpTo(upTo: PlaybackManager.shared.currentTime(), duration: PlaybackManager.shared.duration(), moveSlider: true)
+        updateUpTo(upTo: PlaybackManager.shared.currentTime, duration: PlaybackManager.shared.duration, moveSlider: true)
 
         if !chapterSkipFwdBtn.isHidden {
             updateChapterProgress()

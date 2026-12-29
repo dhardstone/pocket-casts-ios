@@ -1,6 +1,7 @@
 import PocketCastsServer
 import UIKit
 
+@MainActor
 protocol ChangeEmailDelegate: AnyObject {
     func emailChanged()
 }
@@ -117,11 +118,18 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = L10n.changeEmail
+        scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor).isActive = true
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: ChangeEmailViewController, _) in
+            controller.updateSize()
+        }
+
         currentEmailLabel.text = ServerSettings.syncingEmail()
-        navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(named: "cancel"), style: .done, target: self, action: #selector(backTapped))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(backTapped))
         navigationController?.navigationBar.setValue(true, forKey: "hidesShadow")
 
         updateButtonState()
+        updateShowPasswordButton()
         updateSize()
     }
 
@@ -134,14 +142,11 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide), name: UIResponder.keyboardWillHideNotification, object: nil)
         emailField.becomeFirstResponder()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        NotificationCenter.default.removeObserver(self)
         emailField.resignFirstResponder()
         passwordField.resignFirstResponder()
     }
@@ -165,11 +170,7 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
 
     @IBAction func toggleHidePassword(_ sender: Any) {
         passwordField.isSecureTextEntry.toggle()
-        if passwordField.isSecureTextEntry {
-            showPasswordBtn.setImage(UIImage(named: "eye-crossed"), for: .normal)
-        } else {
-            showPasswordBtn.setImage(UIImage(named: "eye"), for: .normal)
-        }
+        updateShowPasswordButton()
     }
 
     @IBAction func changeTapped(_ sender: Any) {
@@ -227,7 +228,7 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidStart)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidStart, object: nil)
         if textField == emailField {
             emailBorderView.isSelected = true
             passwordBorderView.isSelected = false
@@ -238,7 +239,7 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidEnd)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidEnd, object: nil)
     }
 
     // MARK: - Private helpers
@@ -256,6 +257,17 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
         mainButton.isEnabled = validFields()
         statusImage.isHidden = !validFields()
         mainButton.buttonStyle = mainButton.isEnabled ? .primaryInteractive01 : .primaryInteractive01Disabled
+        isModalInPresentation = emailField.hasText || passwordField.hasText
+    }
+
+    private func updateShowPasswordButton() {
+        if passwordField.isSecureTextEntry {
+            showPasswordBtn.setImage(UIImage(named: "eye-crossed"), for: .normal)
+            showPasswordBtn.accessibilityLabel = L10n.signInHidePasswordLabel
+        } else {
+            showPasswordBtn.setImage(UIImage(named: "eye"), for: .normal)
+            showPasswordBtn.accessibilityLabel = L10n.signInShowPasswordLabel
+        }
     }
 
     private func validFields() -> Bool {
@@ -274,33 +286,6 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
         errorView.isHidden = true
     }
 
-    // MARK: Keyboard management
-
-    @objc func keyboardWillShow(notification: NSNotification) {
-        if let keyboardSize = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
-            scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardSize.height, right: 0)
-            var animationDuration = 0.3
-            if let keyboardDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) {
-                animationDuration = keyboardDuration
-            }
-
-            UIView.animate(withDuration: animationDuration, animations: {
-                self.view.layoutIfNeeded()
-            }, completion: nil)
-        }
-    }
-
-    @objc func keyboardWillHide(notification: NSNotification) {
-        scrollView.contentInset = UIEdgeInsets.zero
-        var animationDuration = 0.3
-        if let keyboardDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) {
-            animationDuration = keyboardDuration
-        }
-        UIView.animate(withDuration: animationDuration, animations: {
-            self.view.layoutIfNeeded()
-        }, completion: nil)
-    }
-
     // MARK: - Orientation
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
@@ -315,12 +300,5 @@ class ChangeEmailViewController: PCViewController, UITextFieldDelegate {
         stackView.alignment = largeSize ? .leading : .fill
         currentEmailLabel.textAlignment = largeSize ? .natural : .right
         emailLabelSizeConstraint.isActive = largeSize ? false : true
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 }

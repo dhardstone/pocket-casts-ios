@@ -1,5 +1,6 @@
 import GRDB
 import Foundation
+import OSLog
 import PocketCastsUtils
 import SQLite3
 
@@ -8,6 +9,8 @@ public class DataManager {
     public static let episodeTableName = "SJEpisode"
     public static let userEpisodeTableName = "SJUserEpisode"
     public static let playlistsTableName = "SJFilteredPlaylist"
+    /// Holds the entries of two kinds of lists: the Up Next queue (`playlist_id` is `UpNextDataManager.upNextPlaylistId`)
+    /// and manual playlists (`playlist_uuid` is set). `UpNextEpisode` represents only the Up Next entries.
     public static let playlistEpisodeTableName = "SJPlaylistEpisode"
     public static let upNextChangesTableName = "UpNextChanges"
     public static let folderTableName = "Folder"
@@ -16,10 +19,11 @@ public class DataManager {
     private let upNextManager = UpNextDataManager()
     private let upNextChangesManager = UpNextChangesDataManager()
     private let playlistManager = PlaylistDataManager()
-    private let episodeManager = EpisodeDataManager()
+    private let episodeManager: EpisodeDataManager
     private let userEpisodeManager = UserEpisodeDataManager()
     private let folderManager = FolderDataManager()
     private lazy var endOfYearManager = EndOfYearDataManager()
+    private lazy var playbackStatsManager = PlaybackStatsDataManager()
     private lazy var upNextHistoryManager = UpNextHistoryManager()
     private lazy var folderHistoryManager = FolderHistoryManager()
 
@@ -28,14 +32,17 @@ public class DataManager {
     public let ratings: RatingsDataManager
     public let networkDataUsageManager: NetworkDataUsageManager
 
-    let dbQueue: PCDBQueue
+    let dbQueue: GRDBQueue
 
     /// `true` if the database was created from scratch during init (no tables existed).
     /// On tvOS, where the database lives in the purgeable Caches directory, a logged-in
     /// user seeing this means their data was wiped and a full resync is required.
     public let databaseWasCreated: Bool
 
-    public internal(set) static var sharedManager = DataManager()
+    /// The migration that failed during init, if any. The app continues after a failed migration.
+    public let migrationError: DatabaseMigrationError?
+
+    public static let shared = DataManager()
 
     public static var logger: ErrorLogger?
 
@@ -43,57 +50,38 @@ public class DataManager {
 
     /// Creates a DataManager using a queue that is persisted to a local SQLIte file
     public convenience init() {
-        DataManager.ensureDbFolderExists()
+        let dbPath = DataManager.pathToDb()
+        DataManager.ensureFolderExists(forDatabaseAt: dbPath)
 
-        var config = Configuration()
-        config.busyMode = .timeout(10)
-        let dbPool = try! DatabasePool(path: DataManager.pathToDb(), configuration: config)
-        let dbQueue = GRDBQueue(dbPool: dbPool, logger: Self.logger)
-        DataManager.setDatabaseFileProtectionToNone()
+        let errorLogger = Self.logger
+        let dbPool = try! DatabasePool(path: dbPath, configuration: .pocketCasts)
+        let dbQueue = GRDBQueue(dbPool: dbPool, logger: errorLogger)
+        DataManager.setDatabaseFileProtectionToNone(at: dbPath)
 
-        self.init(dbQueue: dbQueue)
+        self.init(dbQueue: dbQueue, logger: errorLogger)
     }
 
-    static func checkDatabaseCorruption(dbPool: DatabasePool) -> Bool {
-        var isDatabaseCorrupted = false
-        try? dbPool.write { db in
-            do {
-                let rows = try Row.fetchAll(db, sql: "PRAGMA integrity_check")
-                    for row in rows {
-                        let result: String = row[0]
-                        if result != "ok" {
-                            isDatabaseCorrupted = true
-                        }
-                    }
-            } catch {
-                if error.localizedDescription.contains("image is malformed") {
-                    isDatabaseCorrupted = true
-                }
-            }
-        }
-
-        if isDatabaseCorrupted {
-            try? dbPool.close()
-
-            try? FileManager.default.moveItem(at: URL(fileURLWithPath: DataManager.pathToDb()), to: URL(fileURLWithPath: DataManager.pathToDbBackup()))
-            try? FileManager.default.moveItem(at: URL(fileURLWithPath: "\(DataManager.pathToDb())-shm"), to: URL(fileURLWithPath: "\(DataManager.pathToDbBackup())-shm"))
-            try? FileManager.default.moveItem(at: URL(fileURLWithPath: "\(DataManager.pathToDb())-wal"), to: URL(fileURLWithPath: "\(DataManager.pathToDbBackup())-wal"))
-        }
-
-        return isDatabaseCorrupted
-    }
-
-    /// Creates a DataManager using the given `PCDBQueue`.
-    public init(dbQueue: PCDBQueue) {
+    /// Creates a DataManager using the given `GRDBQueue`.
+    /// - Parameter logger: Receives the migration that failed during init, if any.
+    public init(dbQueue: GRDBQueue, logger: ErrorLogger? = nil, userDefaults: UserDefaults = .standard) {
         self.dbQueue = dbQueue
 
-        self.databaseWasCreated = DatabaseHelper.setup(queue: dbQueue)
+        let setup = DatabaseHelper.setup(queue: dbQueue)
+        self.databaseWasCreated = setup.databaseWasCreated
+        self.migrationError = setup.migrationError
+        if let migrationError = setup.migrationError {
+            logger?.log(error: migrationError, context: [
+                "step": "\(migrationError.step)",
+                "code": "\(migrationError.code)",
+                "message": migrationError.message
+            ])
+        }
+        episodeManager = EpisodeDataManager(databaseWasCreated: databaseWasCreated, userDefaults: userDefaults)
 
         autoAddCandidates = AutoAddCandidatesDataManager(dbQueue: dbQueue)
         bookmarks = BookmarkDataManager(dbQueue: dbQueue)
         ratings = RatingsDataManager()
-        // Force unwrap is safe here as dbQueue is always a GRDBQueue at runtime
-        networkDataUsageManager = NetworkDataUsageManager(dbQueue: dbQueue as! GRDBQueue)
+        networkDataUsageManager = NetworkDataUsageManager(dbQueue: dbQueue)
 
         setupInMemoryCaches()
     }
@@ -104,6 +92,7 @@ public class DataManager {
         podcastManager.setup(dbQueue: dbQueue)
         folderManager.setup(dbQueue: dbQueue)
         upNextManager.setup(dbQueue: dbQueue)
+        episodeManager.setup(dbQueue: dbQueue)
     }
 
     convenience init(endOfYearManager: EndOfYearDataManager) {
@@ -121,41 +110,30 @@ public class DataManager {
         return sizeString
     }
 
-    public func cleanUp() {
-        //Do a vacuum before doing db changes
-        vacuumDatabase()
-        let duration = DBUtils.measureTime {
-            dbQueue.inTransaction { db, _ in
-                do {
-
-                    try? db.executeUpdate("ALTER TABLE SJPodcast DROP COLUMN settings;", values: nil)
-                    try? db.executeUpdate("ALTER TABLE SJEpisode DROP COLUMN metadata", values: nil)
-                    try db.executeUpdate("DROP INDEX IF EXISTS episode_archived;", values: nil)
-                    try db.executeUpdate("CREATE INDEX IF NOT EXISTS episode_download_task_id ON SJEpisode (downloadTaskId);", values: nil)
-                    try db.executeUpdate("CREATE INDEX IF NOT EXISTS episode_non_null_download_task_id ON SJEpisode(downloadTaskId) WHERE downloadTaskId IS NOT NULL;", values: nil)
-                    try db.executeUpdate("CREATE INDEX IF NOT EXISTS episode_added_date ON SJEpisode (addedDate);", values: nil)
-                } catch {
-                }
+    /// Rebuilds the database to reclaim free pages, skipping it when less than
+    /// `minimumFreePageRatio` of the file is free, since it rewrites the whole file.
+    public func vacuumDatabase(minimumFreePageRatio: Double = 0.15) {
+        do {
+            let freePageRatio = try dbQueue.freePageRatio()
+            guard freePageRatio >= minimumFreePageRatio else {
+                FileLog.shared.addMessage("VACUUM -> Skipped, free page ratio: \(freePageRatio)")
+                return
             }
+        } catch {
+            FileLog.shared.addMessage("VACUUM -> error: \(error)")
+            return
         }
-        FileLog.shared.addMessage("CleanUp Transaction duration: \(duration)")
-        // Do another vacuum to reclaim any space free by the changes above
-        vacuumDatabase()
-    }
 
-    public func vacuumDatabase() {
         if let sizeString = databaseSize {
             FileLog.shared.addMessage("VACUUM -> Database start size: \(sizeString)")
         }
 
         FileLog.shared.addMessage("VACUUM -> Start")
-        let duration =  DBUtils.measureTime {
-            dbQueue.write { db in
-                do {
-                    try db.executeUpdate("VACUUM;", values: nil)
-                } catch {
-                    FileLog.shared.addMessage("VACUUM -> error: \(error)")
-                }
+        let duration = DBUtils.measureTime {
+            do {
+                try dbQueue.vacuum()
+            } catch {
+                FileLog.shared.addMessage("VACUUM -> error: \(error)")
             }
         }
         FileLog.shared.addMessage("VACUUM -> End")
@@ -168,7 +146,7 @@ public class DataManager {
 
     // MARK: - Up Next
 
-    public func allUpNextPlaylistEpisodes() -> [PlaylistEpisode] {
+    public func allUpNextPlaylistEpisodes() -> [UpNextEpisode] {
         upNextManager.allUpNextPlaylistEpisodes(dbQueue: dbQueue)
     }
 
@@ -220,12 +198,12 @@ public class DataManager {
         }
     }
 
-    public func findPlaylistEpisode(uuid: String) -> PlaylistEpisode? {
-        upNextManager.findPlaylistEpisode(uuid: uuid, dbQueue: dbQueue)
+    public func findUpNextEpisode(uuid: String) -> UpNextEpisode? {
+        upNextManager.findUpNextEpisode(uuid: uuid, dbQueue: dbQueue)
     }
 
-    public func positionForPlaylistEpisode(bottomOfList: Bool) -> Int32 {
-        upNextManager.positionForPlaylistEpisode(bottomOfList: bottomOfList, dbQueue: dbQueue)
+    public func positionForUpNextEpisode(bottomOfList: Bool) -> Int32 {
+        upNextManager.positionForUpNextEpisode(bottomOfList: bottomOfList, dbQueue: dbQueue)
     }
 
     public func deleteAllUpNextEpisodes() {
@@ -244,38 +222,38 @@ public class DataManager {
         upNextManager.deleteAllUpNextEpisodesIn(uuids: uuids, dbQueue: dbQueue)
     }
 
-    public func save(playlistEpisode: PlaylistEpisode) {
-        upNextManager.save(playlistEpisode: playlistEpisode, dbQueue: dbQueue)
+    public func save(upNextEpisode: UpNextEpisode) {
+        upNextManager.save(upNextEpisode: upNextEpisode, dbQueue: dbQueue)
     }
 
-    public func save(playlistEpisodes: [PlaylistEpisode]) {
-        upNextManager.save(playlistEpisodes: playlistEpisodes, dbQueue: dbQueue)
+    public func save(upNextEpisodes: [UpNextEpisode]) {
+        upNextManager.save(upNextEpisodes: upNextEpisodes, dbQueue: dbQueue)
     }
 
-    public func delete(playlistEpisode: PlaylistEpisode) {
-        upNextManager.delete(playlistEpisode: playlistEpisode, dbQueue: dbQueue)
+    public func delete(upNextEpisode: UpNextEpisode) {
+        upNextManager.delete(upNextEpisode: upNextEpisode, dbQueue: dbQueue)
     }
 
-    public func movePlaylistEpisode(from: Int, to: Int) {
-        upNextManager.movePlaylistEpisode(from: from, to: to, dbQueue: dbQueue)
+    public func moveUpNextEpisode(from: Int, to: Int) {
+        upNextManager.moveUpNextEpisode(from: from, to: to, dbQueue: dbQueue)
     }
 
-    public func playlistEpisodeCount() -> Int {
-        upNextManager.playlistEpisodeCount(dbQueue: dbQueue)
+    public func upNextEpisodeCount() -> Int {
+        upNextManager.upNextEpisodeCount(dbQueue: dbQueue)
     }
 
-    public func playlistEpisodeAt(index: Int) -> PlaylistEpisode? {
-        upNextManager.playlistEpisodeAt(index: index, dbQueue: dbQueue)
+    public func upNextEpisodeAt(index: Int) -> UpNextEpisode? {
+        upNextManager.upNextEpisodeAt(index: index, dbQueue: dbQueue)
     }
 
     public func episodeInUpNextAt(index: Int) -> BaseEpisode? {
-        guard let playlistEpisode = playlistEpisodeAt(index: index) else { return nil }
+        guard let upNextEpisode = upNextEpisodeAt(index: index) else { return nil }
 
-        if let episode = userEpisodeManager.findBy(uuid: playlistEpisode.episodeUuid, dbQueue: dbQueue) {
+        if let episode = userEpisodeManager.findBy(uuid: upNextEpisode.episodeUuid, dbQueue: dbQueue) {
             return episode
         }
 
-        return episodeManager.findBy(uuid: playlistEpisode.episodeUuid, dbQueue: dbQueue)
+        return episodeManager.findBy(uuid: upNextEpisode.episodeUuid, dbQueue: dbQueue)
     }
 
     // MARK: - Up Next Changes
@@ -314,28 +292,28 @@ public class DataManager {
 
     // MARK: - Podcasts
 
-    public func allPodcasts(includeUnsubscribed: Bool, reloadFromDatabase: Bool = false) -> [Podcast] {
-        podcastManager.allPodcasts(includeUnsubscribed: includeUnsubscribed, reloadFromDatabase: reloadFromDatabase, dbQueue: dbQueue)
+    public func allPodcasts(includeUnsubscribed: Bool) -> [Podcast] {
+        podcastManager.allPodcasts(includeUnsubscribed: includeUnsubscribed, dbQueue: dbQueue)
     }
 
     public func searchPodcasts(term: String) -> [Podcast] {
         podcastManager.searchPodcasts(term: term, dbQueue: dbQueue)
     }
 
-    public func allPodcastsOrderedByTitle(reloadFromDatabase: Bool = false) -> [Podcast] {
-        podcastManager.allPodcastsOrderedByTitle(reloadFromDatabase: reloadFromDatabase, dbQueue: dbQueue)
+    public func allPodcastsOrderedByTitle() -> [Podcast] {
+        podcastManager.allPodcastsOrderedByTitle(dbQueue: dbQueue)
     }
 
-    public func allPodcastsOrderedByNewestEpisodes(reloadFromDatabase: Bool = false) -> [Podcast] {
-        podcastManager.allPodcastsOrderedByNewestEpisodes(reloadFromDatabase: reloadFromDatabase, dbQueue: dbQueue)
+    public func allPodcastsOrderedByNewestEpisodes() -> [Podcast] {
+        podcastManager.allPodcastsOrderedByNewestEpisodes(dbQueue: dbQueue)
     }
 
-    public func allPodcastsOrderedByLastPlayedEpisodes(reloadFromDatabase: Bool = false) -> [Podcast] {
-        podcastManager.allPodcastsOrderedByLastPlayedEpisodes(reloadFromDatabase: reloadFromDatabase, dbQueue: dbQueue)
+    public func allPodcastsOrderedByLastPlayedEpisodes() -> [Podcast] {
+        podcastManager.allPodcastsOrderedByLastPlayedEpisodes(dbQueue: dbQueue)
     }
 
-    public func allPodcastsOrderedByAddedDate(reloadFromDatabase: Bool = false) -> [Podcast] {
-        podcastManager.allPodcastsOrderedByAddedDate(reloadFromDatabase: reloadFromDatabase, dbQueue: dbQueue)
+    public func allPodcastsOrderedByAddedDate() -> [Podcast] {
+        podcastManager.allPodcastsOrderedByAddedDate(dbQueue: dbQueue)
     }
 
     public func findPodcast(uuid: String, includeUnsubscribed: Bool = false) -> Podcast? {
@@ -364,6 +342,11 @@ public class DataManager {
 
     public func podcastUnfinishedCounts() -> [String: Int32] {
         podcastManager.unfinishedCounts(dbQueue: dbQueue)
+    }
+
+    /// Subscribed podcasts with at least one completed episode and no unarchived unplayed or in-progress episodes.
+    public func playedPodcastUuids() -> Set<String> {
+        podcastManager.playedPodcastUuids(dbQueue: dbQueue)
     }
 
     public func markAllPodcastsSynced() {
@@ -430,8 +413,8 @@ public class DataManager {
         podcastManager.saveSortOrders(podcasts: podcasts, dbQueue: dbQueue)
     }
 
-    public func markAllUnarchivedForPodcast(id: Int64) {
-        episodeManager.markAllUnarchivedForPodcast(id: id, dbQueue: dbQueue)
+    public func markAllUnarchived(forPodcastId id: Int64) {
+        episodeManager.markAllUnarchived(forPodcastId: id, dbQueue: dbQueue)
     }
 
     public func updateAllPodcastGrouping(to grouping: PodcastGrouping) {
@@ -448,6 +431,12 @@ public class DataManager {
 
     public func setAllPodcastImageVersions(to version: Int) {
         podcastManager.setAllPodcastImageVersions(to: version, dbQueue: dbQueue)
+    }
+
+    /// Clears the `If-Modified-Since` token used when refreshing podcasts from the cache server, so
+    /// the next refresh of each subscribed podcast returns the full metadata instead of a 304.
+    public func clearLastUpdatedAtForAllPodcasts() {
+        podcastManager.clearLastUpdatedAtForAllPodcasts(dbQueue: dbQueue)
     }
 
     public func bulkSetFolderUuid(folderUuid: String, podcastUuids: [String]) {
@@ -470,6 +459,15 @@ public class DataManager {
         }
 
         return episodeManager.findBy(uuid: uuid, dbQueue: dbQueue)
+    }
+
+    /// Only a successful read of both tables can establish that a media file has no owner.
+    /// A database failure is not evidence of an orphan.
+    public func isDownloadFileUnreferenced(uuid: String) throws -> Bool {
+        try dbQueue.dbPool.read { db in
+            let sql = "SELECT 1 FROM \(Self.episodeTableName) WHERE uuid = ? UNION ALL SELECT 1 FROM \(Self.userEpisodeTableName) WHERE uuid = ? LIMIT 1"
+            return try Int.fetchOne(db, sql: sql, arguments: [uuid, uuid]) == nil
+        }
     }
 
     public func findEpisodeCount(podcastId: Int64) -> Int {
@@ -544,6 +542,10 @@ public class DataManager {
         episodeManager.findNewReleaseEpisodes(limit: limit, dbQueue: dbQueue)
     }
 
+    public func findNewVideoReleaseEpisodes(limit: Int) -> [Episode] {
+        episodeManager.findNewVideoReleaseEpisodes(limit: limit, dbQueue: dbQueue)
+    }
+
     public func unsyncedEpisodes(limit: Int) -> [Episode] {
         episodeManager.unsyncedEpisodes(limit: limit, dbQueue: dbQueue)
     }
@@ -601,6 +603,10 @@ public class DataManager {
         episodeManager.bulkSave(episodes: episodes, dbQueue: dbQueue)
     }
 
+    public func insertMissing(episodes: [Episode]) {
+        episodeManager.insertMissing(episodes: episodes, dbQueue: dbQueue)
+    }
+
     public func bulkSetStarred(starred: Bool, episodes: [Episode], updateSyncStatus: Bool) {
         episodeManager.bulkSetStarred(starred: starred, episodes: episodes, updateSyncFlag: updateSyncStatus, dbQueue: dbQueue)
     }
@@ -638,9 +644,6 @@ public class DataManager {
     }
 
     public func saveEpisode(playedUpTo: Double, episode: BaseEpisode, updateSyncFlag: Bool) {
-        let trace = TraceManager.shared.beginTracing(eventName: "DATABASE_EPISODE_POSITION_SAVE")
-        defer { TraceManager.shared.endTracing(trace: trace) }
-
         if let episode = episode as? Episode {
             episodeManager.saveEpisode(playedUpTo: playedUpTo, episode: episode, updateSyncFlag: updateSyncFlag, dbQueue: dbQueue)
         } else if let episode = episode as? UserEpisode {
@@ -773,10 +776,6 @@ public class DataManager {
         }
     }
 
-    public func saveEpisode(downloadUrl: String, episodeUuid: String) {
-        episodeManager.saveEpisode(downloadUrl: downloadUrl, episodeUuid: episodeUuid, dbQueue: dbQueue)
-    }
-
     public func updateEpisodePlaybackInteractionDate(episode: BaseEpisode) {
         // only Episodes have playback interaction dates, we don't have those for UserEpisodes
         if let episode = episode as? Episode {
@@ -840,16 +839,12 @@ public class DataManager {
         episodeManager.bulkUnarchive(episodes: episodes, updateSyncFlag: updateSyncFlag, dbQueue: dbQueue)
     }
 
-    public func markAllSynced(episodes: [Episode]) {
-        episodeManager.markAllSynced(episodes: episodes, dbQueue: dbQueue)
-    }
-
     public func markAllSynced(episodeIDs: [String]) {
         episodeManager.markAllSynced(episodeIDs: episodeIDs, dbQueue: dbQueue)
     }
 
-    public func allEpisodesForPodcast(id: Int64) -> [Episode] {
-        episodeManager.allEpisodesForPodcast(id: id, dbQueue: dbQueue)
+    public func allEpisodes(forPodcastId id: Int64) -> [Episode] {
+        episodeManager.allEpisodes(forPodcastId: id, dbQueue: dbQueue)
     }
 
     public func delete(episodeUuid: String) {
@@ -969,15 +964,15 @@ public class DataManager {
     }
 
     public func playlistEpisodeCount(for playlist: EpisodeFilter, episodeUuidToAdd: String?) -> Int {
-        playlistManager.playlistEpisodeCount(clause: .episodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: false, dbQueue: dbQueue)
+        playlistManager.playlistEpisodeCount(clause: .episodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: false, dataManager: self, dbQueue: dbQueue)
     }
 
     public func playlistArchivedEpisodeCount(for playlist: EpisodeFilter, episodeUuidToAdd: String?) -> Int {
-        playlistManager.playlistEpisodeCount(clause: .episodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: true, dbQueue: dbQueue)
+        playlistManager.playlistEpisodeCount(clause: .episodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: true, dataManager: self, dbQueue: dbQueue)
     }
 
     public func allPlaylistEpisodeCount(for playlist: EpisodeFilter, episodeUuidToAdd: String?, includingArchivedEpisodes: Bool = false) -> Int {
-        playlistManager.playlistEpisodeCount(clause: .allEpisodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: includingArchivedEpisodes, dbQueue: dbQueue)
+        playlistManager.playlistEpisodeCount(clause: .allEpisodeCount, playlist: playlist, episodeUuidToAdd: episodeUuidToAdd, shouldShowArchived: includingArchivedEpisodes, dataManager: self, dbQueue: dbQueue)
     }
 
     public func playlistEpisodes(for playlist: EpisodeFilter, limit: Int? = nil, sortType: PlaylistSort? = nil) -> [Episode] {
@@ -987,7 +982,8 @@ public class DataManager {
             for: playlist,
             episodeUuidToAdd: nil,
             limit: limit,
-            sortType: sortType
+            sortType: sortType,
+            dataManager: self
         )
         return episodeManager.findPlaylistEpisodesWhere(query: query, arguments: nil, dbQueue: dbQueue)
     }
@@ -1010,7 +1006,7 @@ public class DataManager {
 
     @discardableResult
     public func add(episodes: [Episode], to playlist: EpisodeFilter) -> Bool {
-        playlistManager.add(episodes: episodes, to: playlist, dbQueue: dbQueue)
+        playlistManager.add(episodes: episodes, to: playlist, dataManager: self, dbQueue: dbQueue)
     }
 
     public func delete(playlist: EpisodeFilter) {
@@ -1044,10 +1040,6 @@ public class DataManager {
     // Manual Playlist episode management
     public func moveEpisode(_ episodeUuid: String, in playlist: EpisodeFilter, to index: Int) {
         playlistManager.moveEpisode(episodeUuid, in: playlist, to: index, dbQueue: dbQueue)
-    }
-
-    public func updateEpisodePosition(_ episodeUuid: String, in playlist: EpisodeFilter, to position: Int32) {
-        playlistManager.updateEpisodePosition(episodeUuid, in: playlist, to: position, dbQueue: dbQueue)
     }
 
     public func deleteEpisodes(_ episodeUuids: [String], from playlist: EpisodeFilter) {
@@ -1146,7 +1138,6 @@ public class DataManager {
                 if resultSet.next() {
                     count = resultSet.long(forColumnIndex: 0)
                 }
-                resultSet.close()
             } catch {
                 FileLog.shared.addMessage("DataManager.count error: \(error)")
             }
@@ -1188,9 +1179,10 @@ public class DataManager {
         return mainFolder!
     }
 
-    private static func ensureDbFolderExists() {
+    private static func ensureFolderExists(forDatabaseAt path: String) {
         do {
-            try FileManager.default.createDirectory(atPath: pathToDbFolder(), withIntermediateDirectories: true, attributes: nil)
+            let folderPath = (path as NSString).deletingLastPathComponent
+            try FileManager.default.createDirectory(atPath: folderPath, withIntermediateDirectories: true, attributes: nil)
         } catch {
             FileLog.shared.addMessage("Unable to create database folder: \(error)")
         }
@@ -1203,19 +1195,19 @@ public class DataManager {
         let pushOnQuery = "SELECT COUNT(*) FROM \(DataManager.podcastTableName) WHERE subscribed = 1 AND pushEnabled = 1"
         let totalQuery = "SELECT COUNT(*) FROM \(DataManager.podcastTableName) WHERE subscribed = 1"
 
-        let pushOnCount = DataManager.sharedManager.count(query: pushOnQuery, values: nil)
-        let totalCount = (DataManager.sharedManager.count(query: totalQuery, values: nil) - 1) // -1 because the podcast we're currently adding could be returned by this query
+        let pushOnCount = count(query: pushOnQuery, values: nil)
+        let totalCount = (count(query: totalQuery, values: nil) - 1) // -1 because the podcast we're currently adding could be returned by this query
         if totalCount > 0, pushOnCount >= totalCount {
-            podcast.isPushEnabled = true
+            podcast.pushEnabled = true
         } else {
-            podcast.isPushEnabled = false
+            podcast.pushEnabled = false
         }
 
-        DataManager.sharedManager.save(podcast: podcast)
+        save(podcast: podcast)
     }
 
     public func pushEnabledPodcastsCount() -> Int {
-        DataManager.sharedManager.count(query: "SELECT COUNT(*) FROM \(DataManager.podcastTableName) WHERE pushEnabled = 1 AND subscribed = 1", values: nil)
+        count(query: "SELECT COUNT(*) FROM \(DataManager.podcastTableName) WHERE pushEnabled = 1 AND subscribed = 1", values: nil)
     }
 
     // MARK: - Up Next History Manager
@@ -1280,6 +1272,22 @@ public extension DataManager {
     }
 }
 
+// MARK: - Playback stats
+
+public extension DataManager {
+    func playbackPodcastStats(in year: Int) -> [PlaybackPodcastStats] {
+        playbackStatsManager.podcastStats(in: year, dbQueue: dbQueue)
+    }
+
+    func playbackMonthlySeconds(in year: Int) -> [Double] {
+        playbackStatsManager.monthlySeconds(in: year, dbQueue: dbQueue)
+    }
+
+    func playbackEpisodesStartedAndCompleted(in year: Int) -> (started: Int, completed: Int) {
+        playbackStatsManager.episodesStartedAndCompleted(in: year, dbQueue: dbQueue)
+    }
+}
+
 // MARK: - End of Year stats
 
 public extension DataManager {
@@ -1332,13 +1340,48 @@ public extension DataManager {
     }
 }
 
+// MARK: - GRDB: Opening the database
+
+extension DataManager {
+    /// Opens the database at `path` and creates a DataManager for it.
+    /// - Throws: The error GRDB returns when the database can't be opened.
+    public static func open(path: String = pathToDb(), logger: ErrorLogger?) throws -> DataManager {
+        ensureFolderExists(forDatabaseAt: path)
+        let pool = try DatabasePool(path: path, configuration: .pocketCasts)
+        setDatabaseFileProtectionToNone(at: path)
+        return DataManager(dbQueue: GRDBQueue(dbPool: pool, logger: logger), logger: logger)
+    }
+}
+
+extension Configuration {
+    /// The configuration of the app's database: a 10-second busy timeout and, in debug builds, optional SQL tracing.
+    static var pocketCasts: Configuration {
+        var config = Configuration()
+        config.busyMode = .timeout(10)
+#if DEBUG
+        // Launch with `-PCSQLTracing` (Edit Scheme ▸ Run ▸ Arguments, off by default) to log
+        // every SQL statement with its arguments to the unified logging system.
+        // Filter with `subsystem:<bundle id> category:SQL`.
+        if ProcessInfo.processInfo.arguments.contains("-PCSQLTracing") {
+            let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PocketCasts", category: "SQL")
+            config.publicStatementArguments = true
+            config.prepareDatabase { db in
+                db.trace(options: .statement) { event in
+                    logger.debug("\(event, privacy: .public)")
+                }
+            }
+        }
+#endif
+        return config
+    }
+}
+
 // MARK: - GRDB: Database protection
 
 extension DataManager {
     // This is the implementation of SQLITE_OPEN_FILEPROTECTION_NONE
     // for GRDB, which we need to handle manually.
-    static func setDatabaseFileProtectionToNone() {
-        let dbPath = DataManager.pathToDb()
+    static func setDatabaseFileProtectionToNone(at dbPath: String) {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: dbPath) {
             if let attributes = try? fileManager.attributesOfItem(atPath: dbPath),
@@ -1359,7 +1402,7 @@ extension DataManager {
             return
         }
 
-        let destinationDbQueue = (dbQueue as? GRDBQueue)!.dbPool
+        let destinationDbQueue = dbQueue.dbPool
 
         // Fetch all table names (excluding SQLite internal tables and SJEpisode)
         let tableNames: [String]? = try? sourceDbQueue.read { db in
@@ -1414,7 +1457,7 @@ extension DataManager {
     /// logout; a later login repopulates the database via a full sync.
     public func deleteAllData() {
         do {
-            try (dbQueue as? GRDBQueue)?.dbPool.write { db in
+            try dbQueue.dbPool.write { db in
                 let tableNames = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
                 for tableName in tableNames {
                     try db.execute(sql: "DELETE FROM \(tableName.quotedDatabaseIdentifier)")

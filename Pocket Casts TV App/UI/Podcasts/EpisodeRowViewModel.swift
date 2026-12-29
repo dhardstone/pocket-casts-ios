@@ -44,16 +44,8 @@ class EpisodeRowViewModel: Identifiable {
         return episode.displayableTitle()
     }
 
-    var displaySubTitle: String {
-        return episode.subTitle()
-    }
-
-    var displayInfo: String {
-        return episode.displayableInfo()
-    }
-
     var displayDate: String {
-        return DateFormatHelper.sharedHelper.tinyLocalizedFormat(episode.publishedDate).localizedUppercase
+        return DateFormatHelper.shared.tinyLocalizedFormat(episode.publishedDate).localizedUppercase
     }
 
     var displayDuration: String {
@@ -64,16 +56,6 @@ class EpisodeRowViewModel: Identifiable {
         return episode.displayableTimeLeft()
     }
 
-    var currentPodcastTintColor: Color? {
-        if let podcast {
-            return Color(ColorManager.darkThemeTintForPodcast(podcast))
-        } else if let episode = episode as? UserEpisode, episode.imageColor > 0 {
-            return Color(AppTheme.userEpisodeColor(number: Int(episode.imageColor)))
-        } else {
-            return Color(AppTheme.userEpisodeColor(number: 1))
-        }
-    }
-
     var podcastUuid: String? {
         if let episode = episode as? Episode {
             return episode.podcastUuid
@@ -82,6 +64,7 @@ class EpisodeRowViewModel: Identifiable {
         }
     }
 
+    @MainActor
     func play() {
         guard !playbackManager.isActivelyPlaying(episodeUuid: episode.uuid) else { return }
         AnalyticsPlaybackHelper.shared.currentSource = source
@@ -122,7 +105,7 @@ class EpisodeRowViewModel: Identifiable {
     }
 
     var isVideo: Bool {
-        episode.videoPodcast()
+        return EpisodeManager.isVideo(episode)
     }
 
     func archive() {
@@ -157,7 +140,7 @@ class EpisodeRowViewModel: Identifiable {
                 return
             }
             if let uuid = notification.object as? String, uuid == episode.uuid {
-                if let newEpisode = DataManager.sharedManager.findBaseEpisode(uuid: uuid) {
+                if let newEpisode = DataManager.shared.findBaseEpisode(uuid: uuid) {
                     episode = newEpisode
                 }
             }
@@ -171,7 +154,7 @@ class EpisodeRowViewModel: Identifiable {
                 return
             }
             if let uuid = notification.object as? String, uuid == episode.uuid {
-                if let newEpisode = DataManager.sharedManager.findBaseEpisode(uuid: uuid) {
+                if let newEpisode = DataManager.shared.findBaseEpisode(uuid: uuid) {
                     episode = newEpisode
                 }
             }
@@ -180,7 +163,7 @@ class EpisodeRowViewModel: Identifiable {
     }
 
     private func updateProgress() {
-        guard let currentEpisode = playbackManager.currentEpisode(), episode.uuid == currentEpisode.uuid else {
+        guard let currentEpisode = playbackManager.currentEpisode, episode.uuid == currentEpisode.uuid else {
             return
         }
         episode.playedUpTo = currentEpisode.playedUpTo
@@ -214,42 +197,12 @@ enum EpisodeUpNextActions {
 
     static func playLast(_ episode: BaseEpisode, playbackManager: PlaybackManager = .shared) {
         if playbackManager.inUpNext(episode: episode) {
-            let queueCount = playbackManager.queue.upNextCount()
+            let queueCount = playbackManager.queue.upNextCount
             playbackManager.queue.move(episode: episode, to: max(queueCount - 1, 0))
             Analytics.track(.upNextQueueReordered, properties: ["direction": "down", "is_next": queueCount == 1])
         } else {
             playbackManager.addToUpNext(episode: episode, ignoringQueueLimit: true, toTop: false, userInitiated: true)
         }
         ToastManager.shared.show(L10n.tvEpisodeWillPlayLast)
-    }
-}
-
-@Observable
-class MockEpisodeRowViewModel: Identifiable {
-
-    let episode: Episode
-    let podcast: Podcast?
-
-    init(episode: Episode, podcast: Podcast?) {
-        self.episode = episode
-        self.podcast = podcast
-    }
-
-    static func == (lhs: MockEpisodeRowViewModel, rhs: MockEpisodeRowViewModel) -> Bool {
-        return lhs.episode.uuid == rhs.episode.uuid
-    }
-
-    var id: String { episode.uuid }
-
-    var displayTitle: String {
-        return episode.displayableTitle()
-    }
-
-    var displayDate: String {
-        return episode.shortPublishedDate()
-    }
-
-    var displayDuration: String {
-        return episode.duration.formatted()
     }
 }

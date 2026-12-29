@@ -51,20 +51,25 @@ class DiscoverVideoEpisodeModel {
     }
 
     func load() async {
-        guard let urlString = episode.url, let videoUrl = URL(string: urlString) else {
+        guard let urlString = episode.videoURL, let videoUrl = URL(string: urlString) else {
+            FileLog.shared.addMessage("[DiscoverVideoEpisodeModel] Failed to get a video url for episode \(episode.uuid ?? "unknown")")
             return
         }
 
-        setupPlayer()
+        setupPlayer(for: videoUrl)
 
         do {
-            var videoFrame: UIImage?
-            let cachedVideoFrame = await ImageManager.sharedManager.retrieveDiscoverVideoThumbnail(imageUrl: urlString)
-            if cachedVideoFrame != nil {
+            let videoFrame: UIImage
+            if let cachedVideoFrame = await ImageManager.shared.retrieveDiscoverVideoThumbnail(imageUrl: urlString) {
                 videoFrame = cachedVideoFrame
             } else {
-                let image = try await thumbnail(url: videoUrl, at: CMTime(seconds: 1, preferredTimescale: 600))
-                let _ = await ImageManager.sharedManager.storeDiscoverVideoThumbnail(for: urlString, image: image)
+                let image: UIImage
+                if FeatureFlag.captureBestFrame.enabled {
+                    image = try await thumbnailFromBestFrame(url: videoUrl)
+                } else {
+                    image = try await thumbnail(url: videoUrl, at: CMTime(seconds: 1, preferredTimescale: 600))
+                }
+                _ = await ImageManager.shared.storeDiscoverVideoThumbnail(for: urlString, image: image)
                 videoFrame = image
             }
             await MainActor.run { [videoFrame] in
@@ -76,7 +81,7 @@ class DiscoverVideoEpisodeModel {
     }
 
     private func thumbnail(url: URL, at time: CMTime = .zero) async throws -> UIImage {
-        let asset = AVURLAsset(url: url)
+        let asset = episodeAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
@@ -86,17 +91,23 @@ class DiscoverVideoEpisodeModel {
         return UIImage(cgImage: image)
     }
 
+    private func thumbnailFromBestFrame(url: URL) async throws -> UIImage {
+        try await BestFrameSelector.bestFrame(from: episodeAsset(url: url), endPercentage: 0.1)
+    }
+
+    /// Loads the episode's video with the public Pocket Casts User-Agent, so podcast hosts see the app and platform.
+    private func episodeAsset(url: URL) -> AVURLAsset {
+        AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: ServerConstants.Values.appUserAgent])
+    }
+
     var podcast: DiscoverPodcast? {
         episode.discoverPodcast
     }
 
     private var isFadePausing: Bool { fadeTimer != nil }
 
-    private func setupPlayer() {
-        guard let urlString = episode.url, let videoUrl = URL(string: urlString) else {
-            return
-        }
-        player = AVPlayer(url: videoUrl)
+    private func setupPlayer(for videoUrl: URL) {
+        player = AVPlayer(playerItem: AVPlayerItem(asset: episodeAsset(url: videoUrl)))
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
 
@@ -132,7 +143,7 @@ class DiscoverVideoEpisodeModel {
             return
         }
 
-        player.volume = playbackManager.playing() ? 0 : 0.5
+        player.volume = playbackManager.isPlaying ? 0 : 0.5
         player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         player.play()
         isPlaying = true

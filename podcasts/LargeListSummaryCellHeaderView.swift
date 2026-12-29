@@ -1,4 +1,5 @@
 import PocketCastsDataModel
+import UIKit
 
 class LargeListSummaryCellHeaderView: UIView {
     private let horizontalStack: UIStackView = {
@@ -36,7 +37,7 @@ class LargeListSummaryCellHeaderView: UIView {
         let label = ThemeableLabel()
         label.textColor = ThemeColor.primaryText01()
         label.font = .font(ofSize: 22, weight: .bold, scalingWith: .title1)
-        label.numberOfLines = 1
+        label.numberOfLines = 2
         label.adjustsFontForContentSizeCategory = true
         return label
     }()
@@ -76,6 +77,10 @@ class LargeListSummaryCellHeaderView: UIView {
     }
 
     private func setup() {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: LargeListSummaryCellHeaderView, _) in
+            view.updateSize()
+        }
+
         addSubview(horizontalStack)
         horizontalStack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -102,21 +107,15 @@ class LargeListSummaryCellHeaderView: UIView {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        updateSize()
+        MainActor.assumeIsolated {
+            updateSize()
+        }
     }
 
     // MARK: - Dynamic Type support
 
     func updateSize() {
         topLabel.updateNumberOfLines(regular: 1, accessibility: 2)
-        bottomLabel.updateNumberOfLines(regular: 1, accessibility: 2)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
-        }
+        bottomLabel.updateNumberOfLines(regular: 2, accessibility: 3)
     }
 }

@@ -1,5 +1,5 @@
 {
-  "originHash" : "2981f43f0683d1d38ce5837633fdba7ac14ed536a966f62359f8c3db9f9e91fb",
+  "originHash" : "ce0f83219dd478c8157295e1a037be96ab2015141cdd2ef37be473518b704f63",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -71,15 +71,6 @@
       "state" : {
         "revision" : "eca84fd638116dd6adb633b5a3f31cc7befcbb7d",
         "version" : "10.29.0"
-      }
-    },
-    {
-      "identity" : "fuse-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/krisk/fuse-swift",
-      "state" : {
-        "revision" : "26ba868691b2d8b7bf2b1322951eb591be70ccca",
-        "version" : "1.4.0"
       }
     },
     {
@@ -218,12 +209,21 @@
       }
     },
     {
+      "identity" : "pocket-casts-client-dependencies",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Automattic/pocket-casts-client-dependencies",
+      "state" : {
+        "revision" : "08483e6cb80852b84e1330dfd5374e8898be2b30",
+        "version" : "0.4.5"
+      }
+    },
+    {
       "identity" : "pocket-casts-ios-fingerprint",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Automattic/pocket-casts-ios-fingerprint",
       "state" : {
         "branch" : "trunk",
-        "revision" : "b696bd9a4a495604532b1b7a484ab140c144eccc"
+        "revision" : "88abde829e54002e8d3a9428c7f0acce8fd72304"
       }
     },
     {
@@ -263,15 +263,6 @@
       }
     },
     {
-      "identity" : "swift-syntax",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/swiftlang/swift-syntax.git",
-      "state" : {
-        "revision" : "2bc86522d115234d1f588efe2bcb4ce4be8f8b82",
-        "version" : "510.0.3"
-      }
-    },
-    {
       "identity" : "swiftsoup",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/scinfu/SwiftSoup.git",
@@ -287,24 +278,6 @@
       "state" : {
         "revision" : "2c3d282cda97ce49adb196700404d8e46df9778c",
         "version" : "1.9.0"
-      }
-    },
-    {
-      "identity" : "swime",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/danielebogo/Swime",
-      "state" : {
-        "branch" : "master",
-        "revision" : "6a507c6480de4603bc5b6f178d4b1855b9c05a8c"
-      }
-    },
-    {
-      "identity" : "swipecellkit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/shiftyjelly/SwipeCellKit",
-      "state" : {
-        "revision" : "3395be59bf5f60d55fb8298170ad0e3db3a99e18",
-        "version" : "2.7.7"
       }
     },
     {

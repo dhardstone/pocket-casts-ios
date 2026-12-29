@@ -31,6 +31,18 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     // Position the active cue ~30% from the top of the visible area so a few
     // upcoming lines are always visible below it.
     private static let highlightVerticalAnchor: CGFloat = 0.3
+    // Where the top of the paragraph being read sits with word highlighting on,
+    // as a fraction of the view height. Higher than `highlightVerticalAnchor`
+    // because the paragraph's top, not its middle, is anchored.
+    private static let paragraphTopAnchor: CGFloat = 0.15
+    // How long the word fill takes to fade in or out. Shorter than a typical
+    // word, so the fill never trails the speech.
+    private static let fillFadeDuration: TimeInterval = 0.2
+    // How long an animated `setContentOffset` takes, a little rounded up.
+    private static let followScrollDuration: CFTimeInterval = 0.35
+    // How far down the view the line being read may go before a long paragraph
+    // scrolls to follow it, clear of the fade at the bottom.
+    private static let readingLineLimit: CGFloat = 0.65
 
     // `playbackProgress` fires roughly once per second, which means the highlight
     // can land up to ~1s after a cue boundary. Drive updates off the display
@@ -44,7 +56,30 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     // or ahead of this index; reset when a new transcript is loaded.
     private var cachedCueIndex: Int = 0
 
-    private var isSearching = false
+    // Interpolated word timings for the highlighted cue, and which of them is
+    // being spoken. Cues carry no per-word timing, so the cue's duration is
+    // shared between its words (see `TranscriptWordInterpolator`).
+    private var currentCueWords: [TranscriptWordTiming] = []
+    private var currentWordIndex: Int?
+    // The one range painted in the highlight color: the paragraph being read,
+    // from its start up to the current word.
+    private var filledRange: NSRange?
+    // The paragraph last pinned at the highlight anchor, so the view only
+    // scrolls when playback moves into a new paragraph.
+    private var pinnedParagraphRange: NSRange?
+    // Where the view was last scrolled to follow the reading, so it only moves
+    // again when that changes.
+    private var pinnedScrollTarget: CGFloat?
+    // When the last scroll started by `pinCurrentParagraph` finishes. The fill
+    // doesn't fade while the view is moving.
+    private var followScrollEndTime: CFTimeInterval = 0
+
+    private var isSearching = false {
+        didSet {
+            guard isSearching != oldValue else { return }
+            restoreControlButtonsLayout()
+        }
+    }
     private var searchIndicesResult: [Int] = []
     private var currentSearchIndex = 0
     private var searchTerm: String?
@@ -65,18 +100,27 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     #endif
 
     private var transcriptViewTopConstraint: NSLayoutConstraint?
-    private var topGradientTopConstraint: NSLayoutConstraint?
+    private var transcriptViewBelowBannerConstraint: NSLayoutConstraint?
     private var topGradientHeightConstraint: NSLayoutConstraint?
     private var bannerLabelLeadingConstraint: NSLayoutConstraint?
     private var bannerLabelTrailingConstraint: NSLayoutConstraint?
 
-    private var shouldShowPremiumView: Bool {
+    /// Whether generated transcripts show the Plus paywall instead of their text.
+    static var generatedTranscriptsRequirePlus: Bool {
         return FeatureFlag.generatedTranscripts.enabled &&
         (!SubscriptionHelper.hasActiveSubscription() || !SyncManager.isUserLoggedIn())
     }
 
+    private var shouldShowPremiumView: Bool {
+        Self.generatedTranscriptsRequirePlus
+    }
+
     var showGeneratedTranscriptsPremiumOverlay: (() -> Void)?
     var playButtonTapped: ((Bool) -> Void)?
+
+    /// Set before the view loads when the transcript is a tab of the large screen player, which
+    /// has nothing to close. Its buttons float over the bottom of the transcript instead.
+    var isPlayerTab = false
 
     private var showFromEpisode: Bool {
         analyticsSource == .episode
@@ -168,12 +212,13 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         let topMargin = showFromEpisode ? 8.0 : 0.0
 
         if FeatureFlag.generatedTranscripts.enabled, value {
-            transcriptViewTopConstraint?.constant = 80.0 + topMargin
-            topGradientTopConstraint?.constant = 100.0 + topMargin
-            topGradientHeightConstraint?.constant = 30.0
+            transcriptViewTopConstraint?.isActive = false
+            transcriptViewBelowBannerConstraint?.isActive = true
+            topGradientHeightConstraint?.constant = 50.0
         } else {
+            transcriptViewBelowBannerConstraint?.isActive = false
             transcriptViewTopConstraint?.constant = 0.0 + topMargin
-            topGradientTopConstraint?.constant = 0.0 + topMargin
+            transcriptViewTopConstraint?.isActive = true
             topGradientHeightConstraint?.constant = Sizes.topGradientHeight
         }
         updateTextMargins()
@@ -196,13 +241,23 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     }
 
     private func setupViews() {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) { (controller: TranscriptViewController, previousTraitCollection: UITraitCollection) in
+            if controller.traitCollection.preferredContentSizeCategory != previousTraitCollection.preferredContentSizeCategory {
+                controller.refreshText()
+                controller.refreshError()
+                controller.refreshActionButtons()
+            }
+            controller.updateTextMargins()
+        }
+
         view.addSubview(transcriptView)
+        view.keyboardLayoutGuide.usesBottomSafeArea = showFromEpisode
         let transcriptViewTopConstraint = transcriptView.topAnchor.constraint(equalTo: view.topAnchor)
         self.transcriptViewTopConstraint = transcriptViewTopConstraint
         NSLayoutConstraint.activate(
             [
                 transcriptViewTopConstraint,
-                transcriptView.bottomAnchor.constraint(equalTo: showFromEpisode ? view.safeAreaLayoutGuide.bottomAnchor : view.bottomAnchor),
+                transcriptView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
                 transcriptView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 transcriptView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
             ]
@@ -235,13 +290,11 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
 
         view.addSubview(topGradient)
         topGradient.translatesAutoresizingMaskIntoConstraints = false
-        let topGradientTopConstraint = topGradient.topAnchor.constraint(equalTo: view.topAnchor)
         let topGradientHeightConstraint = topGradient.heightAnchor.constraint(equalToConstant: Sizes.topGradientHeight)
-        self.topGradientTopConstraint = topGradientTopConstraint
         self.topGradientHeightConstraint = topGradientHeightConstraint
         NSLayoutConstraint.activate(
             [
-                topGradientTopConstraint,
+                topGradient.topAnchor.constraint(equalTo: transcriptView.topAnchor),
                 topGradient.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 topGradient.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 topGradientHeightConstraint
@@ -262,39 +315,54 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         view.addSubview(hiddenTextView)
 
         #if DEBUG
-        let overlay = FingerprintDebugOverlay()
-        overlay.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(overlay)
-        NSLayoutConstraint.activate([
-            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            overlay.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
-            overlay.heightAnchor.constraint(equalToConstant: 16)
-        ])
-        debugOverlay = overlay
+        if FeatureFlag.transcriptDebugOverlay.enabled {
+            let overlay = FingerprintDebugOverlay()
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+                overlay.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+                overlay.heightAnchor.constraint(equalToConstant: 16)
+            ])
+            debugOverlay = overlay
+        }
         #endif
 
-        stackView.addArrangedSubview(closeButton)
-        stackView.addArrangedSubview(UIView())
-
-        if FeatureFlag.shareTranscripts.enabled {
-            stackView.addArrangedSubview(shareButton)
+        if !isPlayerTab {
+            stackView.addArrangedSubview(closeButton)
+            stackView.addArrangedSubview(UIView())
         }
 
-        if showFromEpisode {
-            stackView.addArrangedSubview(playButton)
-        }
+        shareButton.isHidden = !FeatureFlag.shareTranscripts.enabled
+        stackView.addArrangedSubview(shareButton)
+
+        playButton.isHidden = !showFromEpisode
+        stackView.addArrangedSubview(playButton)
 
         stackView.addArrangedSubview(searchButton)
+
+        cancelButton.isHidden = true
+        stackView.addArrangedSubview(cancelButton)
 
         view.addSubview(stackView)
         stackView.translatesAutoresizingMaskIntoConstraints = false
         let topMargin = showFromEpisode ? 8.0 : 0.0
-        NSLayoutConstraint.activate([
-            stackView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: topMargin),
-            stackView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            stackView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
-        ])
+        if isPlayerTab {
+            let safeAreaBottomConstraint = stackView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -Sizes.floatingButtonsBottomMargin)
+            safeAreaBottomConstraint.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                safeAreaBottomConstraint,
+                stackView.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -Sizes.floatingButtonsBottomMargin),
+                stackView.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor, constant: -Sizes.textMargin)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                stackView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: topMargin),
+                stackView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+                stackView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+            ])
+        }
 
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -306,12 +374,19 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
             view.addSubview(bannerView)
             bannerView.translatesAutoresizingMaskIntoConstraints = false
             bannerView.isHidden = true
+            transcriptViewBelowBannerConstraint = transcriptView.topAnchor.constraint(equalTo: bannerView.bottomAnchor)
+            let bannerHeightConstraint = bannerView.heightAnchor.constraint(equalToConstant: Sizes.topGradientHeight)
+            bannerHeightConstraint.priority = .defaultLow
             NSLayoutConstraint.activate(
                 [
-                    bannerView.topAnchor.constraint(equalTo: stackView.bottomAnchor),
+                    isPlayerTab
+                        ? bannerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: topMargin)
+                        : bannerView.topAnchor.constraint(equalTo: stackView.bottomAnchor),
                     bannerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                     bannerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    bannerView.heightAnchor.constraint(equalToConstant: Sizes.topGradientHeight)
+                    bannerHeightConstraint,
+                    bannerView.heightAnchor.constraint(greaterThanOrEqualToConstant: Sizes.topGradientHeight),
+                    bannerView.bottomAnchor.constraint(greaterThanOrEqualTo: bannerLabel.bottomAnchor)
                 ]
             )
         }
@@ -343,7 +418,7 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
 
         // Move focus to the textView on the input accessory view
         searchView.textField.becomeFirstResponder()
-        searchView.enableUpDownButtons(false)
+        updateNumberOfResults()
 
         track(.transcriptSearchShown)
     }
@@ -376,12 +451,19 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         resignFirstResponder()
     }
 
+    @objc private func cancelSearch() {
+        dismissSearch()
+        resetSearch()
+        searchView.removeFromSuperview()
+        scheduleAutoScrollBack()
+    }
+
     private lazy var bannerLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.text = L10n.generatedTranscriptsBanner
-        label.numberOfLines = 2
-        label.font = .font(ofSize: 13, weight: .medium, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
+        label.numberOfLines = 0
+        label.font = .font(ofSize: 13, weight: .medium, scalingWith: .footnote, maxSizeCategory: .extraLarge)
         label.textColor = showFromEpisode ? ThemeColor.primaryText01() : .white.withAlphaComponent(0.5)
         label.backgroundColor = .clear
         return label
@@ -505,6 +587,29 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         return shareButton
     }()
 
+    private lazy var cancelButton: RoundButton = {
+        let titleColor = showFromEpisode ? ThemeColor.primaryInteractive01() : .white
+        let tintColor = showFromEpisode ? ThemeColor.primaryInteractive01().withAlphaComponent(0.1) : .white.withAlphaComponent(0.2)
+
+        var configuration = UIButton.Configuration.filled()
+        configuration.contentInsets = .init(top: 4, leading: 12, bottom: 4, trailing: 12)
+        configuration.baseForegroundColor = titleColor
+        configuration.baseBackgroundColor = tintColor
+
+        let cancelButton = RoundButton(type: .system)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.font(with: .callout, maxSizeCategory: .extraExtraExtraLarge)
+        ]
+        cancelButton.setAttributedTitle(NSAttributedString(string: L10n.cancel, attributes: attributes), for: .normal)
+        cancelButton.addTarget(self, action: #selector(cancelSearch), for: .touchUpInside)
+        cancelButton.setTitleColor(titleColor, for: .normal)
+        cancelButton.tintColor = tintColor
+        cancelButton.layer.masksToBounds = true
+        cancelButton.configuration = configuration
+        cancelButton.titleLabel?.adjustsFontForContentSizeCategory = false
+        return cancelButton
+    }()
+
     private lazy var hiddenTextView: UITextField = {
         let textView = UITextField()
         textView.layer.opacity = 0
@@ -528,7 +633,11 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     }()
 
     var bottomContainerInset: CGFloat {
-        0.7 * Sizes.bottomGradientHeight
+        // A tab's transcript ends above the buttons floating over it.
+        if isPlayerTab {
+            return view.safeAreaInsets.bottom + Sizes.floatingButtonsBottomMargin + stackView.bounds.height + Sizes.floatingButtonsMargin
+        }
+        return 0.7 * Sizes.bottomGradientHeight
     }
 
     override func willBeAddedToPlayer() {
@@ -536,13 +645,17 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         loadTranscript()
         addObservers()
         transcriptView.delegate = self
-        #if DEBUG
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            self?.debugOverlay?.update()
+#if DEBUG
+        if FeatureFlag.transcriptDebugOverlay.enabled {
+            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.runOrDispatch { [weak self] in
+                    self?.debugOverlay?.update()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            debugTimer = timer
         }
-        RunLoop.main.add(timer, forMode: .common)
-        debugTimer = timer
-        #endif
+#endif
     }
 
     override func willBeRemovedFromPlayer() {
@@ -551,10 +664,10 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         if FeatureFlag.syncedTranscripts.enabled {
             FingerprintTimingManager.shared.stop()
         }
-        #if DEBUG
+#if DEBUG
         debugTimer?.invalidate()
         debugTimer = nil
-        #endif
+#endif
     }
 
     private func stopSyncedTranscripts() {
@@ -570,16 +683,17 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         let primaryColor =  showFromEpisode ? ThemeColor.primaryUi01() : PlayerColorHelper.playerBackgroundColor01()
         let secondaryColor =  showFromEpisode ? ThemeColor.primaryText01() : ThemeColor.playerContrast02()
         let activityIndicatorViewColor: UIColor = showFromEpisode ? ThemeColor.primaryIcon02() : ThemeColor.playerContrast02()
-        let activityIndicatorViewStyle: UIScrollView.IndicatorStyle = showFromEpisode ? (Theme.sharedTheme.activeTheme.isDark ? .white : .black) : .white
+        let activityIndicatorViewStyle: UIScrollView.IndicatorStyle = showFromEpisode ? (Theme.shared.activeTheme.isDark ? .white : .black) : .white
 
-        view.backgroundColor = primaryColor
-        transcriptView.backgroundColor =  primaryColor
+        let backgroundColor = usesLargeScreenStyle ? .clear : primaryColor
+        view.backgroundColor = backgroundColor
+        transcriptView.backgroundColor = backgroundColor
         transcriptView.textColor = secondaryColor
         transcriptView.indicatorStyle = activityIndicatorViewStyle
         activityIndicatorView.color = activityIndicatorViewColor
         updateGradientColors()
         if FeatureFlag.generatedTranscripts.enabled {
-            bannerView.backgroundColor = primaryColor
+            bannerView.backgroundColor = backgroundColor
         }
     }
 
@@ -587,11 +701,52 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         let gradientColor = showFromEpisode ? ThemeColor.primaryUi01() : Colors.gradientColor
         topGradient.updateColors(firstColor: gradientColor, secondColor: gradientColor.withAlphaComponent(0))
         bottomGradient.updateColors(firstColor: gradientColor.withAlphaComponent(0), secondColor: gradientColor)
+        if usesLargeScreenStyle {
+            topGradient.isHidden = true
+            bottomGradient.isHidden = true
+        }
+    }
+
+    private lazy var textFadeMask: CAGradientLayer = {
+        let mask = CAGradientLayer()
+        mask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor]
+        return mask
+    }()
+
+    /// Over the large screen player background, the text fades out where the (hidden) gradients
+    /// are with a mask instead, so it doesn't need a solid background.
+    private func updateTextFadeMask() {
+        let height = transcriptView.bounds.height
+        guard usesLargeScreenStyle, height > 0 else { return }
+
+        let topFade = max(0, topGradient.frame.maxY - transcriptView.frame.minY)
+        // A tab's transcript fades out under the buttons floating over it.
+        let bottomFadeEnd = (isPlayerTab ? stackView.frame.maxY : bottomGradient.frame.maxY) - transcriptView.frame.minY
+        let bottomFadeStart = isPlayerTab
+            ? stackView.frame.minY - Sizes.floatingButtonsMargin - transcriptView.frame.minY
+            : bottomFadeEnd - bottomGradient.frame.height
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        textFadeMask.frame = transcriptView.bounds
+        textFadeMask.locations = [
+            0,
+            NSNumber(value: min(topFade / height, 0.5)),
+            NSNumber(value: min(max(bottomFadeStart / height, 0.5), 1)),
+            NSNumber(value: min(max(bottomFadeEnd / height, 0.5), 1)),
+            1
+        ]
+        CATransaction.commit()
+
+        if transcriptView.layer.mask !== textFadeMask {
+            transcriptView.layer.mask = textFadeMask
+        }
     }
 
     @objc private func update() {
         updateColors()
         resetKmp()
+        dismissSearch()
         resetSearch()
         loadTranscript()
     }
@@ -602,16 +757,34 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
 
     private func setupLoadingState() {
         transcriptView.isHidden = true
-        searchButton.isHidden = true
+        restoreControlButtonsLayout()
+        setControlButtonsVisible(false)
         errorView.isHidden = true
         activityIndicatorView.startAnimating()
     }
 
     private func setupShowTranscriptState() {
         transcriptView.isHidden = false
-        searchButton.isHidden = false
+        setControlButtonsVisible(true)
         errorView.isHidden = true
         activityIndicatorView.stopAnimating()
+    }
+
+    private func setControlButtonsVisible(_ visible: Bool) {
+        let buttons: [UIButton] = [searchButton, shareButton, playButton]
+        buttons.forEach { setControlButton($0, visible: visible) }
+    }
+
+    private func setControlButton(_ button: UIButton, visible: Bool) {
+        guard !button.isHidden else { return }
+        button.alpha = visible ? 1 : 0
+        button.isUserInteractionEnabled = visible
+    }
+
+    private func restoreControlButtonsLayout() {
+        shareButton.isHidden = !FeatureFlag.shareTranscripts.enabled || isSearching
+        searchButton.isHidden = isSearching
+        cancelButton.isHidden = !isSearching
     }
 
     private var currentEpisodeUUID: String?
@@ -640,7 +813,8 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
                 await MainActor.run {
                     self.setHasGeneratedTranscripts(hasGeneratedTranscripts)
                     if isDisplayingGenerated {
-                        if FeatureFlag.syncedTranscripts.enabled, !self.showFromEpisode || PlaybackManager.shared.isNowPlayingEpisode(episodeUuid: self.playbackManager.episodeUUID) {
+                        let isCurrentEpisode = PlaybackManager.shared.isCurrentEpisode(uuid: episodeUUID)
+                        if FeatureFlag.syncedTranscripts.enabled, !self.showFromEpisode || isCurrentEpisode {
                             FingerprintTimingManager.shared.prepareForCurrentEpisode()
                         }
                         self.startHighlightDisplayLink()
@@ -652,6 +826,9 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
                             self.stackView.alpha = 0
                             self.showGeneratedTranscriptsPremiumOverlay?()
                         } else {
+                            if self.isPlayerTab {
+                                self.stackView.alpha = 1
+                            }
                             self.appearDate = Date()
                             let syncedState = FingerprintTimingManager.shared.state
                             self.track(.transcriptShown, properties: [
@@ -674,7 +851,7 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     }
 
     @objc private func showUpsellView() {
-        NavigationManager.sharedManager.showUpsellView(from: self, source: .generatedTranscripts)
+        NavigationManager.shared.showUpsellView(from: self, source: .generatedTranscripts)
     }
 
     @objc private func subscriptionStatusDidChange() {
@@ -708,42 +885,46 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         kmpSearch = nil
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            refreshText()
-            refreshError()
-            refreshActionButtons()
-        }
-        updateTextMargins()
-    }
-
     private func refreshActionButtons() {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.font(with: .callout, maxSizeCategory: .extraExtraExtraLarge)
         ]
         searchButton.setAttributedTitle(NSAttributedString(string: L10n.search, attributes: attributes), for: .normal)
         shareButton.setAttributedTitle(NSAttributedString(string: L10n.share, attributes: attributes), for: .normal)
+        cancelButton.setAttributedTitle(NSAttributedString(string: L10n.cancel, attributes: attributes), for: .normal)
         playButton.updateSize()
 
-        bannerLabel.font = .font(ofSize: 13, weight: .medium, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
+        bannerLabel.font = .font(ofSize: 13, weight: .medium, scalingWith: .footnote, maxSizeCategory: .extraLarge)
     }
 
     override public func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateTextMargins()
+        updateTextFadeMask()
     }
 
     private func updateTextMargins() {
-        let margin = self.view.readableContentGuide.layoutFrame.minX + Sizes.textMargin
+        let readableFrame = view.readableContentGuide.layoutFrame
+        guard !readableFrame.isEmpty else { return }
+        var leftMargin = readableFrame.minX + Sizes.textMargin
+        var rightMargin = view.bounds.maxX - readableFrame.maxX + Sizes.textMargin
+        if isPlayerTab {
+            let margin = PlayerTabsView.largeScreenTitleInset - transcriptView.textContainer.lineFragmentPadding
+            leftMargin = margin
+            rightMargin = margin
+        }
         var topInset = 0.75 * Sizes.topGradientHeight
         if FeatureFlag.generatedTranscripts.enabled,
            transcriptManager?.hasGeneratedTranscripts == true {
-            let newMargin = margin + 5.0
-            bannerLabelLeadingConstraint?.constant = newMargin
-            bannerLabelTrailingConstraint?.constant = -newMargin
+            let isRightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            bannerLabelLeadingConstraint?.constant = (isRightToLeft ? rightMargin : leftMargin) + 5.0
+            bannerLabelTrailingConstraint?.constant = -((isRightToLeft ? leftMargin : rightMargin) + 5.0)
             topInset += 5.0
         }
-        transcriptView.textContainerInset = .init(top: topInset, left: margin, bottom: bottomContainerInset, right: margin)
+        transcriptView.textContainerInset = .init(top: topInset, left: leftMargin, bottom: bottomContainerInset, right: rightMargin)
+        if isPlayerTab {
+            transcriptView.verticalScrollIndicatorInsets.bottom = bottomContainerInset
+        }
     }
 
     @MainActor
@@ -756,6 +937,11 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         guard let transcript else {
             return
         }
+        currentWordIndex = nil
+        filledRange = nil
+        // Reassigning `attributedText` resets the scroll, so pin the paragraph again.
+        pinnedParagraphRange = nil
+        pinnedScrollTarget = nil
         transcriptView.attributedText = styleText(transcript: transcript)
     }
 
@@ -764,6 +950,9 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         previousRange = nil
         cachedCueIndex = 0
         hasRenderedHighlight = false
+        resetWordHighlight()
+        pinnedParagraphRange = nil
+        pinnedScrollTarget = nil
         self.transcript = transcript
         hasNonEmptySelection = false
         transcriptView.attributedText = styleText(transcript: transcript)
@@ -779,10 +968,12 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         paragraphStyle.lineBreakMode = .byWordWrapping
         paragraphStyle.alignment = alignment
 
-        var standardFont = UIFont.preferredFont(forTextStyle: .body)
+        // The large screen player limits the text size with the view's maximum content size category.
+        let traits = view.maximumContentSizeCategory == nil ? nil : transcriptView.traitCollection
+        var standardFont = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
 
         if let descriptor = UIFontDescriptor.preferredFontDescriptor(
-          withTextStyle: .body)
+          withTextStyle: .body, compatibleWith: traits)
           .withDesign(.serif) {
             standardFont =  UIFont(descriptor: descriptor, size: 0)
         }
@@ -810,7 +1001,7 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
             formattedText.addAttributes(highlightStyle, range: range)
         }
 
-        let speakerFont = UIFont.font(ofSize: 12, scalingWith: .footnote)
+        let speakerFont = UIFont.font(ofSize: 12, scalingWith: .footnote, maxSizeCategory: view.maximumContentSizeCategory ?? .accessibilityExtraExtraExtraLarge)
         formattedText.enumerateAttribute(.transcriptSpeaker, in: fullLength, options: [.reverse, .longestEffectiveRangeNotRequired]) { value, range, _ in
             if value == nil {
                 return
@@ -839,6 +1030,10 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
 
     private func show(error: Error) {
         activityIndicatorView.stopAnimating()
+        // Collapse the transcript-only controls so the play button sits at the trailing edge.
+        shareButton.isHidden = true
+        searchButton.isHidden = true
+        setControlButton(playButton, visible: true)
         var message = L10n.transcriptErrorFailedToLoad
         if let transcriptError = error as? TranscriptError {
             message = transcriptError.localizedDescription
@@ -851,8 +1046,6 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         if !showFromEpisode {
             addCustomObserver(Constants.Notifications.playbackTrackChanged, selector: #selector(update))
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         if FeatureFlag.syncedTranscripts.enabled {
             addCustomObserver(Constants.Notifications.playbackProgress, selector: #selector(updateTranscriptPosition))
             addCustomObserver(Constants.Notifications.playbackStarted, selector: #selector(updateHighlightDisplayLinkPauseState))
@@ -864,7 +1057,7 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
     @objc private func updateTranscriptPosition() {
         guard let transcript else { return }
 
-        let rawTime = playbackManager.currentTime()
+        let rawTime = playbackManager.currentTime
 
         // Highlighting is opt-in: only paint while playback is confidently on
         // matched content. Off it — dynamic ads, unmatched audio, regions not yet
@@ -883,9 +1076,16 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
             let range = cue.characterRange
             previousRange = range
             hasRenderedHighlight = true
-            transcriptView.attributedText = styleText(transcript: transcript, position: position)
-            if !isUserScrolling, !isSearching, !isAutoScrollSuppressed {
-                transcriptView.scrollToRange(range, verticalAnchor: Self.highlightVerticalAnchor)
+            if FeatureFlag.transcriptWordHighlight.enabled {
+                currentCueWords = TranscriptWordInterpolator.words(in: cue, text: transcript.attributedText.string as NSString)
+                currentWordIndex = nil
+                updateWordHighlight(at: position, cue: cue, transcript: transcript)
+            } else {
+                resetWordHighlight()
+                transcriptView.attributedText = styleText(transcript: transcript, position: position)
+                if !isUserScrolling, !isSearching, !isAutoScrollSuppressed {
+                    transcriptView.scrollToRange(range, verticalAnchor: Self.highlightVerticalAnchor)
+                }
             }
             #if DEBUG
             let intoCue = position - cue.startTime
@@ -896,6 +1096,8 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
                 " intoCue=\(String(format: "%+.3f", intoCue))"
             )
             #endif
+        } else if let cue = currentCue, FeatureFlag.transcriptWordHighlight.enabled {
+            updateWordHighlight(at: position, cue: cue, transcript: transcript)
         } else if let startTime = transcript.cues.first?.startTime, position < startTime {
             // Before the first cue there's nothing to highlight — clear any rendered
             // highlight rather than just nil'ing `previousRange`, which would leave a
@@ -916,7 +1118,137 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         guard hasRenderedHighlight else { return }
         previousRange = nil
         hasRenderedHighlight = false
+        resetWordHighlight()
+        pinnedParagraphRange = nil
+        pinnedScrollTarget = nil
         transcriptView.textStorage.setAttributedString(styleText(transcript: transcript))
+    }
+
+    // MARK: - Word highlight
+
+    // Callers restyle the whole text right after, which clears the fill.
+    private func resetWordHighlight() {
+        currentCueWords = []
+        currentWordIndex = nil
+        filledRange = nil
+    }
+
+    /// Keep the paragraph being read pinned with its top at the highlight anchor,
+    /// like a teleprompter. The view only moves when the word fill crosses into the
+    /// next paragraph, so short paragraphs move on quickly and long ones stay put.
+    /// A paragraph too long to fit is followed line by line instead: once the line
+    /// being read drops past `readingLineLimit`, the view scrolls to keep it there.
+    private func pinCurrentParagraph(cue: TranscriptCue, transcript: TranscriptModel, force: Bool = false) {
+        guard !isUserScrolling, !isSearching, !isAutoScrollSuppressed else { return }
+
+        let text = transcript.attributedText.string as NSString
+        let currentWord = currentWordIndex.map { currentCueWords[$0].characterRange }
+        let location = currentWord?.location ?? cue.characterRange.location
+        guard location < text.length else { return }
+        let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+
+        guard let target = pinTarget(paragraph: paragraph, readingRange: currentWord) else { return }
+        guard force || pinnedScrollTarget.map({ abs($0 - target) > 0.5 }) ?? true else { return }
+        pinnedParagraphRange = paragraph
+        pinnedScrollTarget = target
+
+        guard abs(target - transcriptView.contentOffset.y) > 0.5 else { return }
+        followScrollEndTime = CACurrentMediaTime() + Self.followScrollDuration
+        transcriptView.setContentOffset(CGPoint(x: transcriptView.contentOffset.x, y: target), animated: true)
+    }
+
+    /// The scroll offset that puts the top of `paragraph` at the highlight anchor,
+    /// pushed further down when needed so the line holding `readingRange` stays
+    /// above `readingLineLimit`. Clamped to the content.
+    private func pinTarget(paragraph: NSRange, readingRange: NSRange?) -> CGFloat? {
+        let textView = transcriptView
+        let layoutManager = textView.layoutManager
+        let container = textView.textContainer
+        layoutManager.ensureLayout(for: container)
+        let height = textView.bounds.height
+        guard height > 0 else { return nil }
+
+        func rect(for range: NSRange) -> CGRect {
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            return layoutManager.boundingRect(forGlyphRange: glyphRange, in: container)
+        }
+
+        let inset = textView.textContainerInset.top
+        var target = rect(for: paragraph).minY + inset - height * Self.paragraphTopAnchor
+        if let readingRange, NSMaxRange(readingRange) <= textView.textStorage.length {
+            let lineBottom = rect(for: readingRange).maxY + inset
+            target = max(target, lineBottom - height * Self.readingLineLimit)
+        }
+
+        let insets = textView.adjustedContentInset
+        let minOffset = -insets.top
+        let maxOffset = max(minOffset, textView.contentSize.height + insets.bottom - height)
+        return min(max(target, minOffset), maxOffset)
+    }
+
+    /// Fill the paragraph being read from its start up to the word interpolated to
+    /// be spoken at `position`, karaoke style. That is the whole rule: one range is
+    /// filled, everything else keeps the normal text color. Cue boundaries don't
+    /// matter, so a cue that starts mid-paragraph or runs across a paragraph break
+    /// can't leave stray words lit or skip any. Only foreground colors change, so
+    /// nothing reflows, and the text storage is edited in place to keep the scroll.
+    ///
+    /// The view is scrolled to follow the reading before the fill is painted, so
+    /// `applyFill` knows whether a scroll has just started.
+    private func updateWordHighlight(at position: Double, cue: TranscriptCue, transcript: TranscriptModel) {
+        var fill: NSRange?
+        // Search paints its own foreground colors over matches; leave them be.
+        if searchTerm == nil,
+           let index = TranscriptWordInterpolator.wordIndex(at: position, in: currentCueWords),
+           index != currentWordIndex {
+            currentWordIndex = index
+            let storage = transcriptView.textStorage
+            let word = currentCueWords[index].characterRange
+            if NSMaxRange(word) <= storage.length {
+                let paragraphStart = (storage.string as NSString).paragraphRange(for: NSRange(location: word.location, length: 0)).location
+                fill = NSRange(location: paragraphStart, length: NSMaxRange(word) - paragraphStart)
+            }
+        }
+
+        if let fill {
+            pinCurrentParagraph(cue: cue, transcript: transcript)
+            applyFill(fill)
+        }
+    }
+
+    /// Unpaints the previously filled range and paints `range` in the highlight color.
+    private func applyFill(_ range: NSRange) {
+        let highlightColor: UIColor = showFromEpisode ? ThemeColor.primaryInteractive01() : ThemeColor.playerContrast01()
+        let normalColor: UIColor = showFromEpisode ? ThemeColor.primaryText01() : ThemeColor.playerContrast02()
+        let storage = transcriptView.textStorage
+        let length = storage.length
+
+        let new = NSIntersectionRange(range, NSRange(location: 0, length: length))
+        let old = filledRange.map { NSIntersectionRange($0, NSRange(location: 0, length: length)) }
+        let paint = {
+            storage.beginEditing()
+            if let old, old.length > 0 {
+                storage.addAttribute(.foregroundColor, value: normalColor, range: old)
+            }
+            if new.length > 0 {
+                storage.addAttribute(.foregroundColor, value: highlightColor, range: new)
+            }
+            storage.endEditing()
+        }
+
+        // Recoloring text can't be animated directly, so cross-fade the text view
+        // as each new word is spoken. Not while the view is scrolling, though: a
+        // cross-fade snapshots the view, and blending a snapshot of the old scroll
+        // position into the moving text smears it. That covers a move to a new
+        // paragraph and a long paragraph scrolling to its next line; there the
+        // scroll is the transition.
+        let isScrolling = CACurrentMediaTime() < followScrollEndTime || transcriptView.isDragging || transcriptView.isDecelerating
+        if !isScrolling {
+            UIView.transition(with: transcriptView, duration: Self.fillFadeDuration, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState], animations: paint)
+        } else {
+            paint()
+        }
+        filledRange = new
     }
 
     // Resolves the cue containing `position` in O(1) amortized for normal
@@ -981,7 +1313,13 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         // highlight is static and yanking the view back to it would fight the
         // user who deliberately scrolled elsewhere to read.
         guard !isSearching, !isUserScrolling, playbackManager.isPlayingEpisode, let previousRange else { return }
-        transcriptView.scrollToRange(previousRange, verticalAnchor: Self.highlightVerticalAnchor)
+        if FeatureFlag.transcriptWordHighlight.enabled,
+           let transcript,
+           let cue = transcript.cues.first(where: { $0.characterRange == previousRange }) {
+            pinCurrentParagraph(cue: cue, transcript: transcript, force: true)
+        } else {
+            transcriptView.scrollToRange(previousRange, verticalAnchor: Self.highlightVerticalAnchor)
+        }
         var properties: [String: Sendable] = [:]
         if let suppressedDate = autoScrollSuppressedDate {
             properties["manual_scroll_duration_ms"] = Int(Date().timeIntervalSince(suppressedDate) * 1000)
@@ -1025,14 +1363,14 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
             ])
             if case .unavailable = syncedState { return }
             let status = playbackManager.episodeUUID
-                .flatMap { DataManager.sharedManager.findBaseEpisode(uuid: $0) }
+                .flatMap { DataManager.shared.findBaseEpisode(uuid: $0) }
                 .flatMap { DownloadStatus(rawValue: $0.episodeStatus) }
             if status == .downloaded || status == .downloadedForStreaming { return }
             Toast.show(L10n.transcriptTapToSeekStreamingUnavailable)
             return
         }
 
-        let fromPosition = playbackManager.currentTime()
+        let fromPosition = playbackManager.currentTime
         playbackManager.seekTo(time: seekTime)
         syncedSeeksCount += 1
         track(.syncedTranscriptsSeekUsed, properties: [
@@ -1093,44 +1431,6 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         transcriptView.scrollToRange(firstResultRange)
     }
 
-    // MARK: - Keyboard
-
-    @objc func keyboardWillShow(_ notification: Notification) {
-        adjustTextViewForKeyboard(notification: notification, show: true)
-    }
-
-    @objc func keyboardWillHide(_ notification: Notification) {
-        adjustTextViewForKeyboard(notification: notification, show: false)
-    }
-
-    func adjustTextViewForKeyboard(notification: Notification, show: Bool) {
-        guard let userInfo = notification.userInfo,
-              let keyboardFrame = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              let animationDuration = userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else {
-            return
-        }
-
-        let keyboardHeight = keyboardFrame.height
-        let adjustmentHeight = (show ? keyboardHeight - (view.distanceFromBottom() ?? 0) : 0)
-        let previousContentOffset = transcriptView.contentOffset
-        UIView.animate(withDuration: animationDuration, animations: { [weak self] in
-            guard let self else { return }
-
-            if isSearching {
-                transcriptView.setContentOffset(previousContentOffset, animated: false)
-            }
-
-            transcriptView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: adjustmentHeight, right: 0)
-            transcriptView.verticalScrollIndicatorInsets.bottom = show ? adjustmentHeight : bottomContainerInset
-        }, completion: { [weak self] _ in
-            guard let self else { return }
-
-            if isSearching {
-                transcriptView.setContentOffset(previousContentOffset, animated: false)
-            }
-        })
-    }
-
     // MARK: - Tracks
 
     func track(_ event: AnalyticsEvent, properties: [String: Sendable] = [:]) {
@@ -1154,6 +1454,8 @@ class TranscriptViewController: PlayerItemViewController, AnalyticsSourceProvide
         static let bottomGradientHeight: CGFloat = 60
         static let activityIndicatorSize: CGFloat = 30
         static let textMargin: CGFloat = 8
+        static let floatingButtonsMargin: CGFloat = 16
+        static let floatingButtonsBottomMargin: CGFloat = 4
     }
 
     private enum Colors {
@@ -1170,6 +1472,7 @@ extension TranscriptViewController: UIScrollViewDelegate {
         if canScrollToDismiss {
             scrollViewHandler?.scrollViewDidScroll?(scrollView)
         }
+        updateTextFadeMask()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1203,16 +1506,131 @@ extension TranscriptViewController: UITextViewDelegate {
             track(.transcriptTextHighlighted)
         }
     }
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let bookmarkAction = makeBookmarkAction(for: range) else { return nil }
+
+        // Leads the menu: bookmarking is what the transcript is selected for, and the system
+        // actions run several pages deep on a phone
+        return UIMenu(children: [bookmarkAction] + suggestedActions)
+    }
+}
+
+// MARK: - Bookmarking a selection
+
+private extension TranscriptViewController {
+    /// Where a selected passage sits on the audio, and on the transcript's own timeline when
+    /// there is one worth recording.
+    struct BookmarkPosition {
+        /// The playback time the bookmark is created at
+        let time: TimeInterval
+
+        /// The same moment on the transcript's reference timeline, for a generated transcript;
+        /// nil for an external one, which is cued against the audio itself
+        let referenceTime: TimeInterval?
+    }
+
+    /// The "Bookmark" action to offer alongside the selection's system actions, or nil when
+    /// this selection can't be bookmarked.
+    func makeBookmarkAction(for range: NSRange) -> UIAction? {
+        guard range.length > 0, PaidFeature.bookmarks.isUnlocked,
+              let transcript,
+              let episode = playbackManager.episodeUUID.flatMap({ DataManager.shared.findBaseEpisode(uuid: $0) }),
+              let position = bookmarkPosition(forSelectionStartingAt: range.location, in: transcript) else {
+            return nil
+        }
+
+        return UIAction(title: L10n.transcriptBookmarkSelection, image: UIImage(systemName: "bookmark")) { [weak self] _ in
+            self?.addBookmark(at: position, for: episode, selection: range, in: transcript)
+        }
+    }
+
+    /// The moment the selection starts at, which is where the cue holding its first character begins.
+    func bookmarkPosition(forSelectionStartingAt characterIndex: Int, in transcript: TranscriptModel) -> BookmarkPosition? {
+        guard let cue = transcript.cue(atCharacterIndex: characterIndex) else { return nil }
+
+        // An external transcript is cued against the audio, so its times are playback times
+        // already. A generated one is cued against a reference copy of the episode that
+        // dynamic ads shift away from, so the cue has to be mapped back onto this device's
+        // audio — and where it can't be, there's no time to bookmark.
+        guard transcriptManager?.isDisplayingGeneratedTranscript == true else {
+            return BookmarkPosition(time: cue.startTime, referenceTime: nil)
+        }
+
+        return FingerprintTimingManager.shared.playbackTime(forReferenceTime: cue.startTime).map {
+            BookmarkPosition(time: $0, referenceTime: cue.startTime)
+        }
+    }
+
+    func addBookmark(at position: BookmarkPosition, for episode: BaseEpisode, selection: NSRange, in transcript: TranscriptModel) {
+        let manager = PlaybackManager.shared.bookmarkManager
+
+        let selectedText = BookmarkTranscriptSnippetExtractor.text(in: selection, of: transcript.attributedText)
+        let passage = selectedText.isEmpty ? nil : BookmarkUpdateParameters.Passage(text: selectedText, location: selection.location)
+
+        // Asked before adding, because `add` hands back the bookmark that's already there when
+        // this moment has one — the sheet then edits that one instead of titling a new one
+        let isNew = manager.dataManager.existingBookmark(forEpisode: episode.uuid, time: position.time) == nil
+
+        guard let bookmark = manager.add(to: episode,
+                                         at: position.time,
+                                         passage: passage,
+                                         referenceTime: position.referenceTime,
+                                         source: .transcript) else { return }
+
+        // Dropping the selection takes the menu with it, so the transcript is readable again
+        // behind the edit sheet
+        transcriptView.selectedRange = NSRange(location: selection.location, length: 0)
+
+        Analytics.track(.bookmarkCreated, source: BookmarkAnalyticsSource.transcript, properties: [
+            "episode_uuid": episode.uuid,
+            "podcast_uuid": (episode as? Episode)?.podcastUuid ?? "user_file",
+            "time": Int(position.time)
+        ])
+
+        showBookmarkEdit(bookmark, isNew: isNew, manager: manager)
+    }
+
+    /// The transcript titles its own bookmarks rather than leaving it to the player's bookmarks
+    /// tab, which can't present over a transcript opened from Episode Details and isn't there at
+    /// all until the full screen player has been opened.
+    func showBookmarkEdit(_ bookmark: Bookmark, isNew: Bool, manager: BookmarkManager) {
+        let controller = BookmarkEditTitleViewController(manager: manager,
+                                                        bookmark: bookmark,
+                                                        state: isNew ? .adding : .updating,
+                                                        style: showFromEpisode ? .themed : .player,
+                                                        source: .transcript) { [weak self] outcome in
+            self?.handleBookmarkEditDismissed(bookmark, isNew: isNew, manager: manager, outcome: outcome)
+        }
+
+        present(controller, animated: true)
+    }
+
+    func handleBookmarkEditDismissed(_ bookmark: Bookmark, isNew: Bool, manager: BookmarkManager, outcome: BookmarkEditOutcome) {
+        // Only a bookmark this selection just made is the sheet's to take back
+        guard isNew else { return }
+
+        switch outcome {
+        case .cancelled:
+            Task { await manager.remove([bookmark]) }
+
+        case .saved(let title):
+            let message = title == L10n.bookmarkDefaultTitle ? L10n.bookmarkAdded : L10n.bookmarkAddedNotification(title)
+
+            // Only the player has a bookmarks tab to send them to
+            let actions: [Toast.Action]? = showFromEpisode ? nil : [
+                .init(title: L10n.bookmarkAddedButtonTitle) { [weak self] in
+                    self?.containerDelegate?.dismissTranscript()
+                    self?.containerDelegate?.scrollToBookmarks()
+                }
+            ]
+
+            Toast.show(message, actions: actions, theme: .playerTheme)
+        }
+    }
 }
 
 extension TranscriptViewController: TranscriptSearchAccessoryViewDelegate {
-    func doneTapped() {
-        dismissSearch()
-        resetSearch()
-        searchView.removeFromSuperview()
-        scheduleAutoScrollBack()
-    }
-
     func searchButtonTapped() {
         becomeFirstResponder()
     }

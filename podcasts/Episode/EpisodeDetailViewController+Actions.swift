@@ -1,31 +1,37 @@
 import Foundation
 import PocketCastsDataModel
 import PocketCastsUtils
+import UIKit
 
 extension EpisodeDetailViewController {
     // MARK: - Button Actions
 
     @IBAction func addTapped(_ sender: UIButton) {
-        let addPicker = OptionsPicker(title: nil)
+        let addPicker = OptionsPicker(title: nil, themeOverride: themeOverride)
 
-        let isInUpNext = PlaybackManager.shared.inUpNext(episode: episode) || PlaybackManager.shared.isNowPlayingEpisode(episodeUuid: episode.uuid)
-
-        if isInUpNext {
-            let removeFromUpNextAction = OptionAction(label: L10n.removeFromUpNext, icon: "episode-removenext") { [weak self] in
-                guard let self else { return }
-                PlaybackManager.shared.removeIfPlayingOrQueued(episode: self.episode, fireNotification: true, userInitiated: true)
-            }
-            addPicker.addAction(action: removeFromUpNextAction)
-        } else {
+        if !PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid) {
             let playNextAction = OptionAction(label: L10n.playNextInUpNext, icon: "list_playnext") { [weak self] in
                 guard let self else { return }
-                PlaybackManager.shared.addToUpNext(episode: self.episode, ignoringQueueLimit: true, toTop: true, userInitiated: true)
+                if PlaybackManager.shared.inUpNext(episode: self.episode) {
+                    PlaybackManager.shared.queue.move(episode: self.episode, to: 0)
+                    self.confirmUpNextChange(L10n.episodeDetailMovedToTopOfUpNext)
+                } else {
+                    PlaybackManager.shared.addToUpNext(episode: self.episode, ignoringQueueLimit: true, toTop: true, userInitiated: true)
+                    self.confirmUpNextChange(L10n.episodeDetailAddedToUpNext)
+                }
             }
             addPicker.addAction(action: playNextAction)
 
             let playLastAction = OptionAction(label: L10n.playLastInUpNext, icon: "list_playlast") { [weak self] in
                 guard let self else { return }
-                PlaybackManager.shared.addToUpNext(episode: self.episode, ignoringQueueLimit: true, toTop: false, userInitiated: true)
+                if PlaybackManager.shared.inUpNext(episode: self.episode) {
+                    let queue = PlaybackManager.shared.queue
+                    queue.move(episode: self.episode, to: queue.upNextCount - 1)
+                    self.confirmUpNextChange(L10n.episodeDetailMovedToBottomOfUpNext)
+                } else {
+                    PlaybackManager.shared.addToUpNext(episode: self.episode, ignoringQueueLimit: true, toTop: false, userInitiated: true)
+                    self.confirmUpNextChange(L10n.episodeDetailAddedToUpNext)
+                }
             }
             addPicker.addAction(action: playLastAction)
         }
@@ -37,6 +43,23 @@ extension EpisodeDetailViewController {
             self.present(navVC, animated: true, completion: nil)
         }
         addPicker.addAction(action: addToPlaylistAction)
+
+        if isInUpNext {
+            let removeFromUpNextAction = OptionAction(label: L10n.removeFromUpNext, icon: "episode-removenext") { [weak self] in
+                guard let self else { return }
+                let episode = self.episode
+                let position = PlaybackManager.shared.queue.allEpisodeUuids.firstIndex { $0.uuid == episode.uuid }
+                PlaybackManager.shared.removeIfPlayingOrQueued(episode: episode, fireNotification: true, userInitiated: true)
+
+                let undoAction = position.map { position in
+                    Toast.Action(title: L10n.undo) {
+                        PlaybackManager.shared.queue.insert(episode: episode, position: position)
+                    }
+                }
+                self.confirmUpNextChange(L10n.episodeDetailRemovedFromUpNext, actions: undoAction.map { [$0] })
+            }
+            addPicker.addAction(action: removeFromUpNextAction)
+        }
 
         addPicker.present(from: self)
     }
@@ -61,10 +84,10 @@ extension EpisodeDetailViewController {
     }
 
     @IBAction func playPauseTapped(_ sender: UIButton) {
-        let isNowPlaying = PlaybackManager.shared.isNowPlayingEpisode(episodeUuid: episode.uuid)
+        let isNowPlaying = PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid)
         if isNowPlaying {
             // dismiss the dialog if the user hit play
-            if !PlaybackManager.shared.playing() {
+            if !PlaybackManager.shared.isPlaying {
                 dismiss(animated: true, completion: nil)
             }
         } else {
@@ -73,10 +96,11 @@ extension EpisodeDetailViewController {
         playPauseEpisode(isPlaying: isNowPlaying)
     }
 
-    func playPauseEpisode(isPlaying: Bool) {
+    func playPauseEpisode(isPlaying: Bool, from time: TimeInterval? = nil) {
+        let timestamp = time ?? timestamp
         if isPlaying {
             if let timestamp {
-                DataManager.sharedManager.saveEpisode(playedUpTo: timestamp, episode: episode, updateSyncFlag: false)
+                dataManager.saveEpisode(playedUpTo: timestamp, episode: episode, updateSyncFlag: false)
                 PlaybackManager.shared.seekTo(time: timestamp, startPlaybackAfterSeek: false)
                 updateProgress()
             }
@@ -86,7 +110,7 @@ extension EpisodeDetailViewController {
             if let timestamp {
                 episode.playingStatus = PlayingStatus.inProgress.rawValue
                 episode.playedUpTo = timestamp
-                DataManager.sharedManager.save(episode: episode)
+                dataManager.save(episode: episode)
                 updateProgress()
             }
             PlaybackActionHelper.play(episode: episode, playlist: fromPlaylist)
@@ -95,6 +119,12 @@ extension EpisodeDetailViewController {
 
     @IBAction func downloadTapped(_ sender: UIButton) {
         if episode.downloaded(pathFinder: DownloadManager.shared) {
+            // The playing episode keeps its file so playback isn't interrupted
+            guard !PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid) else {
+                SJUIUtils.showAlert(title: L10n.playerEpisodeRemoveDownloadPlayingTitle, message: L10n.playerEpisodeRemoveDownloadPlayingMessage, from: self)
+                return
+            }
+
             let confirmation = OptionsPicker(title: L10n.podcastDetailsRemoveDownload)
             let yesAction = OptionAction(label: L10n.remove, icon: nil) {
                 self.deleteDownloadedFile()
@@ -114,7 +144,7 @@ extension EpisodeDetailViewController {
     // MARK: - UI State
 
     func updateButtonStates() {
-        guard let updatedEpisode = DataManager.sharedManager.findEpisode(uuid: episode.uuid) else { return }
+        guard let updatedEpisode = dataManager.findEpisode(uuid: episode.uuid) else { return }
         episode = updatedEpisode
 
         let playbackManager = PlaybackManager.shared
@@ -141,9 +171,15 @@ extension EpisodeDetailViewController {
             downloadBtn.accessibilityLabel = L10n.download
         }
 
-        addButton.setTitle(L10n.episodeDetailAdd, for: .normal)
-        addButton.setImage(UIImage(named: "episode-add"), for: .normal)
-        addButton.accessibilityLabel = L10n.episodeDetailAdd
+        if isInUpNext {
+            addButton.setTitle(L10n.episodeDetailInUpNext, for: .normal)
+            addButton.setImage(UIImage(named: "upnext"), for: .normal)
+            addButton.accessibilityLabel = L10n.episodeDetailInUpNext
+        } else {
+            addButton.setTitle(L10n.episodeDetailAdd, for: .normal)
+            addButton.setImage(UIImage(named: "episode-add"), for: .normal)
+            addButton.accessibilityLabel = L10n.episodeDetailAdd
+        }
 
         if episode.archived {
             archiveButton.setImage(UIImage(named: "episode-unarchive"), for: .normal)
@@ -164,9 +200,9 @@ extension EpisodeDetailViewController {
 
     func updateProgress() {
         var progress: CGFloat = 0
-        if PlaybackManager.shared.isNowPlayingEpisode(episodeUuid: episode.uuid) {
-            let currentTime = PlaybackManager.shared.currentTime()
-            let duration = PlaybackManager.shared.duration()
+        if PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid) {
+            let currentTime = PlaybackManager.shared.currentTime
+            let duration = PlaybackManager.shared.duration
             if currentTime > 0, duration > 0 {
                 progress = min(1, CGFloat(currentTime / duration))
             }
@@ -193,9 +229,9 @@ extension EpisodeDetailViewController {
             setMessage(title: L10n.downloadFailed, details: episode.downloadErrorDetails ?? L10n.podcastDetailsDownloadError, imageName: "option-alert")
         } else if episode.waitingForWifi() {
             setMessage(title: L10n.waitForWifi, details: L10n.podcastDetailsDownloadWifiQueue, imageName: "waiting-wifi")
-        } else if !episode.archived, episode.excludeFromEpisodeLimit, podcast.autoArchiveEpisodeLimitCount > 0 {
+        } else if !episode.archived, episode.excludeFromEpisodeLimit, podcast.autoArchiveEpisodeLimit > 0 {
             setMessage(title: L10n.podcastDetailsManualUnarchiveTitle,
-                       details: L10n.podcastDetailsManualUnarchiveMsg(podcast.autoArchiveEpisodeLimitCount.localized()),
+                       details: L10n.podcastDetailsManualUnarchiveMsg(podcast.autoArchiveEpisodeLimit.localized()),
                        imageName: "episode-archive")
         } else {
             messageContainerView.isHidden = true
@@ -212,12 +248,23 @@ extension EpisodeDetailViewController {
 
     // MARK: - Helpers
 
+    private var isInUpNext: Bool {
+        PlaybackManager.shared.inUpNext(episode: episode) || PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid)
+    }
+
+    private func confirmUpNextChange(_ message: String, actions: [Toast.Action]? = nil) {
+        HapticsHelper.triggerUpNextChangedHaptic()
+        Toast.show(message, actions: actions)
+    }
+
     private func deleteDownloadedFile() {
+        // Keep the file of the playing episode so playback isn't interrupted
+        guard !PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid) else { return }
+
         EpisodeManager.analyticsHelper.currentSource = analyticsSource
 
-        PlaybackManager.shared.removeIfPlayingOrQueued(episode: episode, fireNotification: true, userInitiated: false)
         EpisodeManager.deleteDownloadedFiles(episode: episode, userInitated: true)
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.episodeDownloadStatusChanged, object: episode.uuid)
+        NotificationCenter.default.post(name: Constants.Notifications.episodeDownloadStatusChanged, object: episode.uuid)
     }
 }

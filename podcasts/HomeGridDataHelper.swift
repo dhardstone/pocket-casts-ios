@@ -5,64 +5,34 @@ import PocketCastsUtils
 
 class HomeGridDataHelper {
     var numberOfPodcasts: Int {
-        DataManager.sharedManager.allPodcasts(includeUnsubscribed: false).count
+        DataManager.shared.allPodcasts(includeUnsubscribed: false).count
     }
 
     var numberOfFolders: Int {
-        DataManager.sharedManager.allFolders().count
-    }
-
-    class func gridListItemsForSearchTerm(_ searchTerm: String) -> [HomeGridItem] {
-        let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-
-        var filteredItems = [HomeGridItem]()
-        for podcast in allPodcasts {
-            guard let title = podcast.title else { continue }
-
-            if title.localizedCaseInsensitiveContains(searchTerm) {
-                filteredItems.append(HomeGridItem(podcast: podcast))
-            } else if let author = podcast.author, author.localizedCaseInsensitiveContains(searchTerm) {
-                filteredItems.append(HomeGridItem(podcast: podcast))
-            }
-        }
-
-        if SubscriptionHelper.hasActiveSubscription() {
-            let allFolders = DataManager.sharedManager.allFolders()
-            for folder in allFolders {
-                if folder.name.localizedCaseInsensitiveContains(searchTerm) {
-                    filteredItems.append(HomeGridItem(folder: folder))
-                }
-            }
-        }
-
-        filteredItems.sort { item1, item2 in
-            titleSort(item1: item1, item2: item2)
-        }
-
-        return filteredItems
+        DataManager.shared.allFolders().count
     }
 
     #if !os(watchOS)
-        class func gridListItems(orderedBy: LibrarySort, badgeType: BadgeType) -> [HomeGridListItem] {
-            let allPodcasts: [Podcast]
-            if FeatureFlag.podcastsSortChanges.enabled {
-                switch orderedBy {
-                case .episodeDateNewestToOldest:
-                    allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest)
-                case .recentlyPlayed:
-                    allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .recentlyPlayed)
-                default:
-                    allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-                }
-            } else {
-                allPodcasts = orderedBy == .episodeDateNewestToOldest ? PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest) : DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+        class func gridListItems(orderedBy: LibrarySort, badgeType: BadgeType, hiddenPodcastUuids: Set<String> = []) -> [HomeGridListItem] {
+            var allPodcasts: [Podcast]
+            switch orderedBy {
+            case .episodeDateNewestToOldest:
+                allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest)
+            case .recentlyPlayed:
+                allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .recentlyPlayed)
+            default:
+                allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
             }
 
-            let gridItems: [HomeGridListItem] = gridItems(orderedBy: orderedBy, sortedPodcasts: allPodcasts).map { HomeGridListItem(gridItem: $0, badgeType: badgeType, theme: Theme.sharedTheme.activeTheme) }
+            if !hiddenPodcastUuids.isEmpty {
+                allPodcasts.removeAll { hiddenPodcastUuids.contains($0.uuid) }
+            }
+
+            let gridItems: [HomeGridListItem] = gridItems(orderedBy: orderedBy, sortedPodcasts: allPodcasts).map { HomeGridListItem(gridItem: $0, badgeType: badgeType, theme: Theme.shared.activeTheme) }
 
             // load the required badge information if the supplied badge type needs it
             if badgeType == .allUnplayed {
-                let podcastCounts = DataManager.sharedManager.podcastUnfinishedCounts()
+                let podcastCounts = DataManager.shared.podcastUnfinishedCounts()
                 for gridItem in gridItems {
                     if let podcast = gridItem.podcast {
                         podcast.cachedUnreadCount = Int(podcastCounts[podcast.uuid] ?? 0)
@@ -80,7 +50,7 @@ class HomeGridDataHelper {
             } else if badgeType == .latestEpisode {
                 for gridItem in gridItems {
                     if let podcast = gridItem.podcast {
-                        if let latestEpisode = DataManager.sharedManager.findLatestEpisode(podcast: podcast) {
+                        if let latestEpisode = DataManager.shared.findLatestEpisode(podcast: podcast) {
                             podcast.cachedUnreadCount = latestEpisode.unplayed() && !latestEpisode.archived ? 1 : 0
                         } else {
                             podcast.cachedUnreadCount = 0
@@ -91,7 +61,7 @@ class HomeGridDataHelper {
                         let allPodcastsInFolder = allPodcasts.filter { $0.folderUuid == folder.uuid }
                         var shouldShowUnplayedBadge = false
                         for podcast in allPodcastsInFolder {
-                            if let latestEpisode = DataManager.sharedManager.findLatestEpisode(podcast: podcast), latestEpisode.unplayed(), !latestEpisode.archived {
+                            if let latestEpisode = DataManager.shared.findLatestEpisode(podcast: podcast), latestEpisode.unplayed(), !latestEpisode.archived {
                                 shouldShowUnplayedBadge = true
                                 break
                             }
@@ -108,27 +78,37 @@ class HomeGridDataHelper {
 
     class func gridItems(orderedBy: LibrarySort) -> [HomeGridItem] {
         let allPodcasts: [Podcast]
-        if FeatureFlag.podcastsSortChanges.enabled {
-            switch orderedBy {
-            case .episodeDateNewestToOldest:
-                allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest)
-            case .recentlyPlayed:
-                allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .recentlyPlayed)
-            default:
-                allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-            }
-        } else {
-            allPodcasts = orderedBy == .episodeDateNewestToOldest ? PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest) : DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+        switch orderedBy {
+        case .episodeDateNewestToOldest:
+            allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .episodeDateNewestToOldest)
+        case .recentlyPlayed:
+            allPodcasts = PodcastManager.shared.allPodcastsSorted(in: .recentlyPlayed)
+        default:
+            allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
         }
 
         return gridItems(orderedBy: orderedBy, sortedPodcasts: allPodcasts)
+    }
+
+    /// Puts the reordered visible items back into `allItems`, keeping hidden items in their current slots.
+    class func merge<Item, ID: Hashable>(reorderedVisibleItems: [Item], into allItems: [Item], id: (Item) -> ID) -> [Item] {
+        let visibleIds = Set(reorderedVisibleItems.map(id))
+        var remainingVisibleItems = reorderedVisibleItems.makeIterator()
+        var merged = allItems.map { item in
+            guard visibleIds.contains(id(item)), let visibleItem = remainingVisibleItems.next() else { return item }
+            return visibleItem
+        }
+        while let visibleItem = remainingVisibleItems.next() {
+            merged.append(visibleItem)
+        }
+        return merged
     }
 
     private class func gridItems(orderedBy: LibrarySort, sortedPodcasts: [Podcast]) -> [HomeGridItem] {
         // When a user doesn't have Pocket Casts Plus, all their podcasts will be loaded into the main grid, regardless of if they are in a folder or not
         var gridItems: [HomeGridItem] = []
         if SubscriptionHelper.hasActiveSubscription() {
-            let allFolders = DataManager.sharedManager.allFolders()
+            let allFolders = DataManager.shared.allFolders()
 
             gridItems += sortedPodcasts.compactMap { podcast in
                 allFolders.contains { $0.uuid == podcast.folderUuid } ? nil : HomeGridItem(podcast: podcast)
@@ -139,17 +119,15 @@ class HomeGridDataHelper {
         }
 
         // sort the grid items based on the supplied sort order
-        gridItems.sort { item1, item2 in
-            switch orderedBy {
-            case .dateAddedNewestToOldest:
-                return dateAddedSort(item1: item1, item2: item2)
-            case .titleAtoZ:
-                return titleSort(item1: item1, item2: item2)
-            case .episodeDateNewestToOldest, .recentlyPlayed:
-                return latestEpisodeSort(item1: item1, item2: item2, sortedPodcasts: sortedPodcasts)
-            case .custom:
-                return customSort(item1: item1, item2: item2)
-            }
+        switch orderedBy {
+        case .dateAddedNewestToOldest:
+            gridItems.sort(by: dateAddedSort)
+        case .titleAtoZ:
+            gridItems.sort(by: titleSort)
+        case .episodeDateNewestToOldest, .recentlyPlayed:
+            latestEpisodeSort(&gridItems, sortedPodcasts: sortedPodcasts)
+        case .custom:
+            gridItems.sort(by: customSort)
         }
 
         return gridItems
@@ -177,26 +155,25 @@ class HomeGridDataHelper {
     }
 
     // this function relies on sortedPodcasts already being in latest episode sort order, and then uses that to also figure out where a folder should be based on it's top sorted podcast
-    class func latestEpisodeSort(item1: HomeGridItem, item2: HomeGridItem, sortedPodcasts: [Podcast]) -> Bool {
-        let index1 = indexOfItemInSortedList(item: item1, sortedPodcasts: sortedPodcasts)
-        let index2 = indexOfItemInSortedList(item: item2, sortedPodcasts: sortedPodcasts)
-
-        // Sort empty folders by the title, to keep consistency with the web player
-        if let folder1 = item1.folder, let folder2 = item2.folder, index1 == nil, index2 == nil {
-            return PodcastSorter.titleSort(title1: folder1.name, title2: folder2.name)
-        } else {
-            return index1 ?? Int.max < index2 ?? Int.max
-        }
-    }
-
-    // In the case of a `nil` value, this mean an empty folder
-    private class func indexOfItemInSortedList(item: HomeGridItem, sortedPodcasts: [Podcast]) -> Int? {
-        if let podcast = item.podcast {
-            return sortedPodcasts.firstIndex(of: podcast) ?? 0
+    class func latestEpisodeSort(_ gridItems: inout [HomeGridItem], sortedPodcasts: [Podcast]) {
+        var positions: [HomeGridItem.ID: Int] = [:]
+        for (index, podcast) in sortedPodcasts.enumerated().reversed() {
+            positions[.podcast(podcast.uuid)] = index
+            if let folderUuid = podcast.folderUuid {
+                positions[.folder(folderUuid)] = index
+            }
         }
 
-        guard let folderUuid = item.folder?.uuid else { return 0 }
+        gridItems.sort { item1, item2 in
+            let position1 = positions[item1.id]
+            let position2 = positions[item2.id]
 
-        return sortedPodcasts.firstIndex { $0.folderUuid == folderUuid }
+            // Sort empty folders by the title, to keep consistency with the web player
+            if let folder1 = item1.folder, let folder2 = item2.folder, position1 == nil, position2 == nil {
+                return PodcastSorter.titleSort(title1: folder1.name, title2: folder2.name)
+            }
+
+            return position1 ?? Int.max < position2 ?? Int.max
+        }
     }
 }

@@ -26,6 +26,7 @@ class DownloadsViewController: PCViewController {
             registerTableCells()
             registerLongPress()
             downloadsTable.allowsMultipleSelectionDuringEditing = true
+            downloadsTable.addGestureRecognizer(MultiSelectSwipeGestureRecognizer(owner: self))
             if LiquidGlass.isEnabled {
                 downloadsTable.themeStyle = .primaryUi02
             }
@@ -36,7 +37,7 @@ class DownloadsViewController: PCViewController {
     var isMultiSelectEnabled = false {
         didSet {
             setupNavBar()
-            setEnclosingTabBarHidden(isMultiSelectEnabled, animated: false)
+            setHidesEnclosingTabBar(isMultiSelectEnabled, animated: false)
             downloadsTable.beginUpdates()
             downloadsTable.setEditing(isMultiSelectEnabled, animated: true)
             insetAdjuster.isMultiSelectEnabled = isMultiSelectEnabled
@@ -79,6 +80,10 @@ class DownloadsViewController: PCViewController {
     override func viewDidLoad() {
         setupNavBar()
         super.viewDidLoad()
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: DownloadsViewController, _) in
+            controller.updateSize()
+        }
 
         downloadsTable.tableFooterView = UIView(frame: CGRect.zero)
         downloadsTable.sectionFooterHeight = 0.0
@@ -331,13 +336,6 @@ class DownloadsViewController: PCViewController {
 
     private func updateSize() {
         showManageDownloadsBanner()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 }
 

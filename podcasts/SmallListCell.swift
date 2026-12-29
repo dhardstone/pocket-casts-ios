@@ -16,8 +16,8 @@ class SmallListCell: ThemeableCollectionCell {
             subscribeButton.onImage = UIImage(named: "discover_tick")?.tintedImage(ThemeColor.support02())
             subscribeButton.offImage = UIImage(named: "discover_add")?.tintedImage(ThemeColor.primaryIcon02())
 
-            subscribeButton.offAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.follow : L10n.subscribe
-            subscribeButton.onAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.subscribed
+            subscribeButton.offAccessibilityLabel = L10n.follow
+            subscribeButton.onAccessibilityLabel = L10n.unfollow
         }
     }
 
@@ -48,7 +48,13 @@ class SmallListCell: ThemeableCollectionCell {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        updateSize()
+        MainActor.assumeIsolated {
+            updateSize()
+
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SmallListCell, _) in
+                view.updateSize()
+            }
+        }
     }
 
     func setSelectedState(_ selected: Bool) {
@@ -66,6 +72,7 @@ class SmallListCell: ThemeableCollectionCell {
         if let uuid = discoverPodcast.uuid {
             podcastImage.setPodcast(uuid: uuid, size: .grid)
         }
+        subscribeButton.setFollowAccessibilityLabels(podcastTitle: discoverPodcast.title?.localized)
         subscribeButton.currentlyOn = isSubscribed
 
         subscribeButton.shouldAnimate = true
@@ -77,31 +84,7 @@ class SmallListCell: ThemeableCollectionCell {
         if !subscribeButton.currentlyOn {
             subscribeButton.currentlyOn = true
             onSubscribe?()
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.subscribeRequestedFromCell, object: self)
-        }
-    }
-
-    func populateFrom(_ info: DiscoverPodcast) {
-        discoverPodcast = info
-        podcastImage.accessibilityLabel = discoverPodcast?.title?.localized
-        if let headerUuid = info.uuid {
-            if let _ = DataManager.sharedManager.findPodcast(uuid: headerUuid) {
-                subscribeButton.currentlyOn = true
-            } else {
-                subscribeButton.currentlyOn = false
-            }
-            subscribeButton.shouldAnimate = true
-
-            if let title = discoverPodcast?.title?.localized {
-                setTitle(title, for: info)
-            }
-            if let author = discoverPodcast?.author {
-                podcastAuthor.text = author
-            }
-
-            if let uuid = discoverPodcast?.uuid {
-                podcastImage.setPodcast(uuid: uuid, size: .grid)
-            }
+            NotificationCenter.default.post(name: Constants.Notifications.subscribeRequestedFromCell, object: self)
         }
     }
 
@@ -109,8 +92,10 @@ class SmallListCell: ThemeableCollectionCell {
         let isExplicit = discoverPodcast.isExplicit ?? false
         if isExplicit {
             podcastTitle.attributedText = ExplicitBadgeHelper.attributedTitle(title, font: podcastTitle.font)
+            podcastTitle.accessibilityLabel = ExplicitBadgeHelper.accessibilityTitle(title)
         } else {
             podcastTitle.text = title
+            podcastTitle.accessibilityLabel = nil
         }
     }
 
@@ -143,13 +128,5 @@ class SmallListCell: ThemeableCollectionCell {
         podcastImage.updateSizeConstraints(to: max(48, metric.scaledValue(for: 48)))
 
         subscribeButton.updateSizeConstraints(to: max(44, metric.scaledValue(for: 44)))
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 }

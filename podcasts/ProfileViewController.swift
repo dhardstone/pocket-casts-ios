@@ -1,3 +1,4 @@
+import Combine
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
@@ -5,8 +6,6 @@ import UIKit
 import SwiftUI
 
 class ProfileViewController: PCViewController, UITableViewDataSource, UITableViewDelegate {
-    fileprivate enum StatValueType { case listened, saved }
-
     private var refreshController: FullSyncRefreshController?
 
     @IBOutlet var footerView: UIView!
@@ -72,7 +71,7 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
 
     @IBOutlet var plusInfoView: PlusLockedInfoView! {
         didSet {
-            plusInfoView.isHidden = Settings.plusInfoDismissedOnProfile() || SubscriptionHelper.hasActiveSubscription()
+            plusInfoView.isHidden = Settings.plusInfoDismissedOnProfile || SubscriptionHelper.hasActiveSubscription()
             plusInfoView.delegate = self
         }
     }
@@ -87,7 +86,7 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
     private let settingsCellId = "SettingsCell"
     private let endOfYearPromptCell = "EndOfYearPromptCell"
 
-    enum TableRow { case informationalBanner, kidsProfile, referralsClaim, allStats, downloaded, starred, listeningHistory, help, uploadedFiles, endOfYearPrompt, bookmarks }
+    enum TableRow { case informationalBanner, kidsProfile, referralsClaim, allStats, downloaded, starred, listeningHistory, help, uploadedFiles, endOfYearPrompt, bookmarks, playback2026Banner }
 
     private lazy var informationalBannerCoordinator: InformationalBannerViewCoordinator = {
         let viewModel = InformationalBannerViewModel(bannerType: .profile)
@@ -98,6 +97,7 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         didSet {
             profileTable.register(UINib(nibName: "TopLevelSettingsCell", bundle: nil), forCellReuseIdentifier: settingsCellId)
             profileTable.register(EndOfYearPromptCell.self, forCellReuseIdentifier: endOfYearPromptCell)
+            profileTable.register(Playback2026BannerCell.self, forCellReuseIdentifier: Playback2026BannerCell.identifier)
             profileTable.register(KidsProfileBannerTableCell.self, forCellReuseIdentifier: KidsProfileBannerTableCell.identifier)
             profileTable.register(ReferralsClaimBannerTableCell.self, forCellReuseIdentifier: ReferralsClaimBannerTableCell.identifier)
             profileTable.register(InformationalProfileBannerCell.self, forCellReuseIdentifier: InformationalProfileBannerCell.identifier)
@@ -125,14 +125,32 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         return view
     }()
 
+    private var cancellables = Set<AnyCancellable>()
+
+    private lazy var whatsNewButton: UIBarButtonItem = {
+        let button = UIBarButtonItem(image: UIImage(named: "whatsnew_inbox"), style: .plain, target: self, action: #selector(whatsNewTapped))
+        button.accessibilityLabel = L10n.whatsNew
+        button.accessibilityIdentifier = "What's New"
+        return button
+    }()
+
     // MARK: - View Events
 
     override func viewDidLoad() {
         customRightBtn = UIBarButtonItem(image: UIImage(named: "profile-settings"), style: .plain, target: self, action: #selector(settingsTapped))
         customRightBtn?.accessibilityLabel = L10n.accessibilityProfileSettings
         customRightBtn?.accessibilityIdentifier = "Settings"
+        if FeatureFlag.whatsNewFeed.enabled {
+            extraRightButtons = [whatsNewButton]
+            updateWhatsNewButton()
+        }
 
         super.viewDidLoad()
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: ProfileViewController, _) in
+            controller.updateFooterFrame()
+        }
+
         navigationItem.title = L10n.profile
 
         profileTable.tableFooterView = footerView
@@ -143,12 +161,15 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         updateFooterFrame()
         setupRefreshControl()
         insetAdjuster.setupInsetAdjustmentsForMiniPlayer(scrollView: profileTable)
+        observeWhatsNewFeed()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
 
         updateDisplayedData()
+        updateWhatsNewButton()
+        checkPlayback2026Eligibility()
 
         Analytics.track(.profileShown)
     }
@@ -179,10 +200,11 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         }
 
         if EndOfYear.isEligible {
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.profileSeen)
+            NotificationCenter.default.post(name: Constants.Notifications.profileSeen, object: nil)
         }
 
         whatsNewDismissed()
+        markWhatsNewFeedAsSeenIfOnScreen()
 
         if FeatureFlag.cancelSubscriptionSurvey.enabled,
            SyncManager.isUserLoggedIn(),
@@ -190,8 +212,6 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
            !Settings.subscriptionCancelledSurveyShown {
             let controller = CancelSubscriptionSurveyViewModel.make()
             present(controller, animated: true)
-        } else {
-            showReferralsHintIfNeeded()
         }
     }
 
@@ -200,13 +220,9 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         removeAllCustomObservers()
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        hideReferralsHint(dontShowAgain: false)
-    }
-
     override func handleThemeChanged() {
         updateRefreshFooterColors()
+        updateWhatsNewButton()
     }
 
     private func updateRefreshFooterColors() {
@@ -228,9 +244,9 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         navigationController?.pushViewController(settingsController, animated: true)
     }
 
-    private func showAccountController() {
-        let accountVC = AccountViewController()
-        navigationController?.pushViewController(accountVC, animated: true)
+    @objc private func whatsNewTapped() {
+        let feedViewController = WhatsNewFeedViewController(viewModel: WhatsNewFeedViewModel())
+        navigationController?.pushViewController(feedViewController, animated: true)
     }
 
     private func refreshTapped() {
@@ -249,6 +265,16 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
 
             self.isRefreshAnimating = false
             self.updateLastRefreshDetails()
+            self.checkPlayback2026Eligibility()
+        }
+    }
+
+    private func checkPlayback2026Eligibility() {
+        guard Playback2026.isAvailable, !Playback2026.isEligible else { return }
+        Task {
+            if await Playback2026.checkEligibility() {
+                updateDisplayedData()
+            }
         }
     }
 
@@ -265,7 +291,7 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         headerViewModel.update()
 
         updateLastRefreshDetails()
-        plusInfoView.isHidden = Settings.plusInfoDismissedOnProfile() || SubscriptionHelper.hasActiveSubscription()
+        plusInfoView.isHidden = Settings.plusInfoDismissedOnProfile || SubscriptionHelper.hasActiveSubscription()
         updateFooterFrame()
         refreshTableData()
     }
@@ -314,6 +340,10 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
             return tableView.dequeueReusableCell(withIdentifier: endOfYearPromptCell, for: indexPath) as! EndOfYearPromptCell
         }
 
+        guard row != .playback2026Banner else {
+            return tableView.dequeueReusableCell(withIdentifier: Playback2026BannerCell.identifier, for: indexPath) as! Playback2026BannerCell
+        }
+
         if row == .informationalBanner {
             let cell = tableView.dequeueReusableCell(withIdentifier: InformationalProfileBannerCell.identifier, for: indexPath) as! InformationalProfileBannerCell
             cell.onCloseBannerTap = { [weak self] cell in
@@ -355,6 +385,8 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         switch row {
         case .informationalBanner:
             return InformationalProfileBannerCell()
+        case .playback2026Banner:
+            return Playback2026BannerCell()
         case .kidsProfile:
             return KidsProfileBannerTableCell()
         case .referralsClaim:
@@ -403,6 +435,9 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         if row == .endOfYearPrompt {
             Analytics.track(.endOfYearProfileCardShown, properties: ["current_year": EndOfYear.currentYear.literalValue])
         }
+        if row == .playback2026Banner {
+            Playback2026Analytics.track(.endOfYearProfileCardShown)
+        }
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -423,10 +458,13 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         tableView.deselectRow(at: indexPath, animated: true)
 
         let row = tableData[indexPath.section][indexPath.row]
+        if row == .playback2026Banner {
+            Playback2026Analytics.track(.endOfYearProfileCardTapped)
+        }
         navigateToRow(row)
     }
 
-    func navigateToRow(_ row: TableRow) {
+    func navigateToRow(_ row: TableRow, source: String? = nil) {
         switch row {
         case .kidsProfile, .informationalBanner:
             break
@@ -452,7 +490,7 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
             navigationController?.pushViewController(historyController, animated: true)
         case .help:
             dismiss(animated: true)
-            let navController = SJUIUtils.navController(for: OnlineSupportController())
+            let navController = SJUIUtils.navController(for: OnlineSupportController(), themeOverride: .light)
             present(navController, animated: true, completion: nil)
         case .endOfYearPrompt:
             dismiss(animated: true)
@@ -467,6 +505,12 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         case .bookmarks:
             let bookmarksController = BookmarksProfileListController()
             navigationController?.pushViewController(bookmarksController, animated: true)
+        case .playback2026Banner:
+            var eventSource: Playback2026Analytics.Source = .profile
+            if let source, let sourceEnum = Playback2026Analytics.Source(rawValue: source) {
+                eventSource = sourceEnum
+            }
+            Playback2026.start(from: self, source: eventSource)
         }
     }
 
@@ -504,6 +548,10 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
             data[0].insert(.informationalBanner, at: 0)
         }
 
+        if Playback2026.isAvailable, Playback2026.isEligible {
+            data[0].insert(.playback2026Banner, at: 0)
+        }
+
         tableData = data
         profileTable.reloadData()
     }
@@ -517,14 +565,6 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
 
         footerView.frame = CGRect(x: footerView.frame.minX, y: footerView.frame.minY, width: footerView.frame.width, height: height)
         profileTable.tableFooterView = footerView
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateFooterFrame()
-        }
     }
 
     // MARK: - What's New Autoplay flow
@@ -552,7 +592,6 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
 
     // MARK: - Referrals
     @objc func refreshReferrals() {
-        showReferralsHintIfNeeded()
         updateDisplayedData()
     }
 
@@ -565,7 +604,6 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
         guard let referralsOfferInfo = ReferralsCoordinator.shared.referralsOfferInfo else {
             return
         }
-        hideReferralsHint(dontShowAgain: true)
         let viewModel = ReferralSendPassModel(offerInfo: referralsOfferInfo,
                                               onShareGuestPassTap: { [weak self] in
             self?.dismiss(animated: true)
@@ -578,73 +616,14 @@ class ProfileViewController: PCViewController, UITableViewDataSource, UITableVie
 
     private enum ReferralsConstants {
         static let giftIcon = "gift"
-        static let giftSize = CGFloat(24)
-        static let giftBadgeSize = CGFloat(16)
-        static let defaultTipSize = CGSizeMake(300, 50)
-    }
-
-    private var referralsTipVC: UIViewController?
-
-    private func showReferralsHintIfNeeded() {
-        guard ReferralsCoordinator.shared.areReferralsAvailableToSend,
-              Settings.shouldShowReferralsTip,
-              let vc = makeReferralsHint()
-        else {
-            return
-        }
-
-        Analytics.track(.referralTooltipShow)
-        present(vc, animated: true, completion: nil)
-        self.referralsTipVC = vc
-    }
-
-    private func hideReferralsHint(dontShowAgain: Bool) {
-        if dontShowAgain {
-            Settings.shouldShowReferralsTip = false
-        }
-        self.referralsTipVC?.dismiss(animated: true)
-    }
-
-    private func makeReferralsHint() -> UIViewController? {
-        guard let referralOfferInfo = ReferralsCoordinator.shared.referralsOfferInfo else {
-            return nil
-        }
-        let vc = UIHostingController(rootView: AnyView (EmptyView()) )
-        let tipView = TipView(title: L10n.referralsTipMessage(referralOfferInfo.localizedOfferDurationNoun.lowercased()),
-                              message: nil,
-                              sizeChanged: { size in
-            vc.preferredContentSize = size
-        }, onTap: { [weak self] in
-            Analytics.track(.referralTooltipTapped)
-            self?.hideReferralsHint(dontShowAgain: true)
-        }).setupDefaultEnvironment()
-        vc.rootView = AnyView(tipView)
-        vc.view.backgroundColor = .clear
-        vc.view.clipsToBounds = false
-        vc.modalPresentationStyle = .popover
-        vc.preferredContentSize = ReferralsConstants.defaultTipSize
-        if let popoverPresentationController = vc.popoverPresentationController {
-            popoverPresentationController.delegate = self
-            popoverPresentationController.permittedArrowDirections = .up
-            popoverPresentationController.sourceItem = referralsButton
-            popoverPresentationController.backgroundColor = ThemeColor.primaryUi01()
-            popoverPresentationController.passthroughViews = [NavigationManager.sharedManager.miniPlayer?.view, navigationController?.navigationBar, tabBarController?.tabBar, view].compactMap({$0})
-        }
-        return vc
     }
 }
 
-extension ProfileViewController: UIPopoverPresentationControllerDelegate {
-    func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle {
-        // Return no adaptive presentation style, use default presentation behaviour
-        return .none
-    }
-}
 // MARK: - PlusLockedInfoDelegate
 
 extension ProfileViewController: PlusLockedInfoDelegate {
     func closeInfoTapped() {
-        Settings.setPlusInfoDismissedOnProfile(true)
+        Settings.plusInfoDismissedOnProfile = true
         plusInfoView.isHidden = true
         updateFooterFrame()
     }
@@ -655,6 +634,67 @@ extension ProfileViewController: PlusLockedInfoDelegate {
 
     var displaySource: PlusUpgradeViewSource {
         .profile
+    }
+}
+
+// MARK: - What's New
+
+private extension ProfileViewController {
+    /// Keeps the dot on the What's New button in step with the feed, and the dot on the tab off, while
+    /// Profile is on screen.
+    func observeWhatsNewFeed() {
+        guard FeatureFlag.whatsNewFeed.enabled else { return }
+
+        let manager = WhatsNewManager.shared
+        Publishers.Merge3(
+            manager.$catalog.dropFirst().map { _ in },
+            manager.$readState.dropFirst().map { _ in },
+            NotificationCenter.default.publisher(for: ServerNotifications.showWhatsNewDotChanged).map { _ in }
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.updateWhatsNewButton()
+            self?.markWhatsNewFeedAsSeenIfOnScreen()
+        }
+        .store(in: &cancellables)
+    }
+
+    func markWhatsNewFeedAsSeenIfOnScreen() {
+        guard FeatureFlag.whatsNewFeed.enabled, view.window != nil else { return }
+        WhatsNewManager.shared.markFeedAsSeen()
+    }
+
+    func updateWhatsNewButton() {
+        guard FeatureFlag.whatsNewFeed.enabled else { return }
+
+        let showsDot = WhatsNewManager.shared.showsDotOnWhatsNewButton()
+        let tintColor: UIColor? = LiquidGlass.isEnabled ? .label : nil
+        let inbox = UIImage(named: "whatsnew_inbox")
+        if showsDot {
+            // The dot image bakes the colour in, so resolve `.label` against the active theme rather than
+            // the system appearance: the window's interface style follows the theme, and may not have
+            // changed yet when a theme change lands here.
+            let traits = UITraitCollection(userInterfaceStyle: Theme.isDarkTheme ? .dark : .light)
+            let iconColor = (tintColor ?? AppTheme.navBarIconsColor()).resolvedColor(with: traits)
+            whatsNewButton.image = inbox?.withUnreadDot(color: ThemeColor.support05(), iconColor: iconColor)
+        } else {
+            whatsNewButton.image = inbox
+        }
+        whatsNewButton.tintColor = tintColor
+        whatsNewButton.accessibilityValue = showsDot ? L10n.badgeNew : nil
+    }
+}
+
+private extension UIImage {
+    /// Draws the template image in `iconColor` with a dot of `color` over its top-right corner, as a
+    /// fixed-colour image, since the inbox has no `.badge` symbol variant the way the bell did.
+    func withUnreadDot(color: UIColor, iconColor: UIColor, diameter: CGFloat = 8) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { context in
+            withTintColor(iconColor).draw(in: CGRect(origin: .zero, size: size))
+            color.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: size.width - diameter, y: 0, width: diameter, height: diameter))
+        }.withRenderingMode(.alwaysOriginal)
     }
 }
 

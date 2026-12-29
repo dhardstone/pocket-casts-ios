@@ -74,23 +74,26 @@ final class LocalSearchViewModel: ObservableObject {
             self.isLoadingDefaultLibrary = true
         }
 
-        let items = await Task.detached {
-            let sortOrder = Settings.homeFolderSortOrder()
-            let items = HomeGridDataHelper.gridItems(orderedBy: sortOrder)
-            return items.compactMap { item in
-                if let podcast = item.podcast {
-                    return PodcastFolderSearchResult(from: podcast)
-                }
-                if let folder = item.folder {
-                    return PodcastFolderSearchResult(from: folder)
-                }
-                return nil
-            }
-        }.value
+        let items = await Self.fetchDefaultLibraryItems()
 
         await MainActor.run {
             self.defaultLibraryItems = items
             self.isLoadingDefaultLibrary = false
+        }
+    }
+
+    @concurrent
+    nonisolated private static func fetchDefaultLibraryItems() async -> [PodcastFolderSearchResult] {
+        let sortOrder = Settings.homeFolderSortOrder
+        let items = HomeGridDataHelper.gridItems(orderedBy: sortOrder)
+        return items.compactMap { item in
+            if let podcast = item.podcast {
+                return PodcastFolderSearchResult(from: podcast)
+            }
+            if let folder = item.folder {
+                return PodcastFolderSearchResult(from: folder)
+            }
+            return nil
         }
     }
 
@@ -146,7 +149,7 @@ final class LocalSearchViewModel: ObservableObject {
 
     func podcast(from result: PodcastFolderSearchResult) -> Podcast? {
         guard result.kind == .podcast,
-              let podcast = DataManager.sharedManager.findPodcast(uuid: result.uuid) else {
+              let podcast = DataManager.shared.findPodcast(uuid: result.uuid) else {
             return nil
         }
         return podcast
@@ -165,14 +168,9 @@ final class LocalSearchViewModel: ObservableObject {
         }
     }
 
-    func selectPodcast(_ podcastResult: PodcastFolderSearchResult) {
-        guard let podcast = podcast(from: podcastResult) else { return }
-        beginEpisodeMode(with: podcast)
-    }
-
     func selectFolder(_ folderResult: PodcastFolderSearchResult) {
         guard folderResult.kind == .folder,
-              let folder = DataManager.sharedManager.findFolder(uuid: folderResult.uuid) else {
+              let folder = DataManager.shared.findFolder(uuid: folderResult.uuid) else {
             return
         }
 
@@ -334,19 +332,22 @@ final class LocalSearchViewModel: ObservableObject {
             self.isLoadingFolderPodcasts = true
         }
 
-        let sorted = await Task.detached {
-            let podcasts = DataManager.sharedManager.allPodcastsInFolder(folder: folder)
-            return podcasts.sorted { lhs, rhs in
-                let lhsTitle = lhs.title ?? ""
-                let rhsTitle = rhs.title ?? ""
-                return lhsTitle.localizedCaseInsensitiveCompare(rhsTitle) == .orderedAscending
-            }
-        }.value
+        let sorted = await Self.fetchSortedPodcasts(in: folder)
 
         await MainActor.run {
             self.folderPodcasts = sorted
             self.filteredFolderPodcasts = sorted
             self.isLoadingFolderPodcasts = false
+        }
+    }
+
+    @concurrent
+    nonisolated private static func fetchSortedPodcasts(in folder: Folder) async -> [Podcast] {
+        let podcasts = DataManager.shared.allPodcastsInFolder(folder: folder)
+        return podcasts.sorted { lhs, rhs in
+            let lhsTitle = lhs.title ?? ""
+            let rhsTitle = rhs.title ?? ""
+            return lhsTitle.localizedCaseInsensitiveCompare(rhsTitle) == .orderedAscending
         }
     }
 
@@ -377,12 +378,7 @@ final class LocalSearchViewModel: ObservableObject {
             if trimmed.isEmpty {
                 filtered = folderPodcastsCopy
             } else {
-                filtered = await Task.detached {
-                    folderPodcastsCopy.filter { podcast in
-                        guard let title = podcast.title else { return false }
-                        return title.localizedCaseInsensitiveContains(trimmed)
-                    }
-                }.value
+                filtered = await Self.filter(folderPodcastsCopy, matching: trimmed)
             }
 
             await MainActor.run {
@@ -409,6 +405,14 @@ final class LocalSearchViewModel: ObservableObject {
         }
     }
 
+    @concurrent
+    nonisolated private static func filter(_ podcasts: [Podcast], matching term: String) async -> [Podcast] {
+        podcasts.filter { podcast in
+            guard let title = podcast.title else { return false }
+            return title.localizedCaseInsensitiveContains(term)
+        }
+    }
+
     private func scheduleEpisodeSearch(with term: String) {
         guard let coordinator = episodeCoordinator else { return }
 
@@ -424,17 +428,13 @@ final class LocalSearchViewModel: ObservableObject {
 }
 
 extension EpisodeSearchResult {
-    init(episode: Episode, dataManager: DataManager = DataManager.sharedManager) {
+    init(episode: Episode, dataManager: DataManager = DataManager.shared) {
         let publishedDate = episode.publishedDate ?? episode.addedDate ?? Date()
         let duration = episode.duration > 0 ? episode.duration : nil
         let podcastTitle = episode.parentPodcast(dataManager: dataManager)?.title ?? ""
         let state: EpisodeSearchResult.State = episode.wasDeleted ? .unavailable : episode.archived ? .archived : .normal
 
-        self.init(uuid: episode.uuid, title: episode.displayableTitle(), publishedDate: publishedDate, state: state, duration: duration, podcastUuid: episode.podcastUuid, podcastTitle: podcastTitle)
-    }
-
-    init(listEpisode: ListEpisode, dataManager: DataManager = DataManager.sharedManager) {
-        self.init(episode: listEpisode.episode, dataManager: dataManager)
+        self.init(uuid: episode.uuid, title: episode.displayableTitle(), publishedDate: publishedDate, state: state, duration: duration, podcastUuid: episode.podcastUuid, podcastTitle: podcastTitle, hasVideo: episode.videoPodcast())
     }
 }
 

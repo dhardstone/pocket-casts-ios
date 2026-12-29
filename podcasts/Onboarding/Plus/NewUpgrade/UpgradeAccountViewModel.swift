@@ -4,6 +4,7 @@ import SwiftUI
 import PocketCastsServer
 import PocketCastsUtils
 
+@MainActor
 class UpgradeAccountViewModel: PlusPurchaseModel {
 
     enum PresentationStyle {
@@ -13,6 +14,13 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
 
     weak var navigationController: UINavigationController? = nil
 
+    enum FlowSource {
+        case upsell
+        case login
+        case accountCreated
+        case accountScreen
+    }
+
     @Published var upgradeTier: UpgradeTier = .plus
     @Published var selectedProduct: IAPProductID = .yearly
     @Published var products: [PlusProductPricingInfo] = []
@@ -21,18 +29,18 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
 
     let viewSource: PlusUpgradeViewSource
 
-    let flowSource: PlusLandingViewModel.Source
+    let flowSource: FlowSource
 
     let style: PresentationStyle
 
-    init(upgradeTier: UpgradeTier = .plus, selectedProduct: IAPProductID = .yearly, viewSource: PlusUpgradeViewSource = .unknown, flowSource: PlusLandingViewModel.Source, style: PresentationStyle = .generic) {
+    init(upgradeTier: UpgradeTier = .plus, selectedProduct: IAPProductID = .yearly, viewSource: PlusUpgradeViewSource = .unknown, flowSource: FlowSource, style: PresentationStyle = .generic) {
         self.upgradeTier = upgradeTier
         self.selectedProduct = selectedProduct
         self.viewSource = viewSource
         self.flowSource = flowSource
         self.style = style
         super.init()
-        loadPrices() {
+        loadPrices() { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.products = self.pricingInfo.products.filter {
@@ -57,20 +65,40 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
         return ABTestProvider.shared.variation(for: .pocketcastsNewOnboardingIOSABTest) == .treatment
     }
 
-    var isFreeTrialAvailable: Bool {
-        guard pricingInfo.hasOffer, let product = pricingInfo.products.first(where: {$0.identifier == selectedProduct}) else {
-            return false
+    /// The offer for the currently selected product, if there is one
+    var selectedOffer: PlusPricingInfoModel.ProductOfferInfo? {
+        guard pricingInfo.hasOffer else {
+            return nil
         }
-        guard let offer = product.offer else {
-            return false
+        return pricingInfo.products.first(where: { $0.identifier == selectedProduct })?.offer
+    }
+
+    var isFreeTrialAvailable: Bool {
+        selectedOffer?.type == .freeTrial
+    }
+
+    var isDiscountOfferAvailable: Bool {
+        selectedOffer?.type == .discount
+    }
+
+    var discountPercent: String {
+        selectedOffer?.discountPercent ?? ""
+    }
+
+    var discountDuration: String {
+        selectedOffer?.spelledOutDuration ?? ""
+    }
+
+    var terms: AttributedString {
+        guard let selectedOffer, selectedOffer.type == .discount else {
+            return L10n.termsAndConditions
         }
 
-        return offer.type == .freeTrial
+        return AttributedString(selectedOffer.terms + ".\n") + L10n.termsAndConditions
     }
 
     var timelineEvents: [TimelineEvent] {
-        guard let product = pricingInfo.products.first(where: {$0.identifier == selectedProduct}),
-              let offer = product.offer, offer.type == .freeTrial,
+        guard let offer = selectedOffer, offer.type == .freeTrial,
               let offerEndDate = offer.offerEndDate,
               let oneWeekBeforeDate = offerEndDate.sevenDaysAgo()
         else {
@@ -121,25 +149,19 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
     func dismissTapped(originalDismiss dismiss: DismissAction?) {
         track(.plusPromotionDismissed)
 
-        guard flowSource == .accountCreated, !FeatureFlag.newOnboardingAccountCreation.enabled, let navigationController else {
-            if navigationController == nil {
-                dismiss?()
-            } else {
-                navigationController?.dismiss(animated: true)
-            }
-            return
+        if navigationController == nil {
+            dismiss?()
+        } else {
+            navigationController?.dismiss(animated: true)
         }
-
-        let controller = WelcomeViewModel.make(in: navigationController, displayType: .newAccount)
-        navigationController.pushViewController(controller, animated: true)
     }
 
     var title: String {
-        return customTitle ?? upgradeTier.header
+        return customTitle ?? (isDiscountOfferAvailable ? L10n.discountOfferUpgradeTitle(discountPercent, upgradeTier.tier.displayNameShort, discountDuration) : upgradeTier.header)
     }
 
     func purchaseTapped() {
-        track(.plusPromotionUpgradeButtonTapped)
+        track(.plusPromotionUpgradeButtonTapped, properties: ["frequency": selectedProduct.frequency.rawValue])
 
         guard SyncManager.isUserLoggedIn() else {
             presentLogin(with: ProductInfo(plan: upgradeTier.plan, frequency: selectedFrequency))
@@ -149,8 +171,9 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
     }
 
     func presentLogin(with product: ProductInfo? = nil) {
-        let controller = LoginCoordinator.make(in: navigationController, continuePurchasing: product)
-        navigationController?.pushViewController(controller, animated: true)
+        guard let navigationController else { return }
+        let controller = LoginCoordinator.make(in: navigationController, continuePurchasing: product, traitCollection: navigationController.traitCollection)
+        navigationController.pushViewController(controller, animated: true)
     }
 
     func changedSubscriptionPeriod(_ value: PlanFrequency) {
@@ -197,7 +220,7 @@ class UpgradeAccountViewModel: PlusPurchaseModel {
 extension UpgradeAccountViewModel {
 
     static func make(in parentController: UIViewController? = nil,
-                     flowSource: PlusLandingViewModel.Source,
+                     flowSource: FlowSource,
                      viewSource: PlusUpgradeViewSource,
                      plan: Plan, frequency: PlanFrequency) -> UIViewController {
 
@@ -289,7 +312,7 @@ private extension PlusUpgradeViewSource {
         }
     }
 
-    @ViewBuilder
+    @MainActor @ViewBuilder
     var customAnimation: some View {
         switch self {
             case .deselectChapters, .deselectChapterWhatsNew:

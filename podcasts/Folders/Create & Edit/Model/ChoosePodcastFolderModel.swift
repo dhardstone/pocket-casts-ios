@@ -4,6 +4,7 @@ import PocketCastsServer
 import PocketCastsUtils
 import SwiftUI
 
+@MainActor
 class ChoosePodcastFolderModel: ObservableObject {
     @Published var pickingForPodcastUuid: String
     @Published var availableFolders: [Folder] = []
@@ -29,10 +30,10 @@ class ChoosePodcastFolderModel: ObservableObject {
     }
 
     func loadFolders() {
-        var allFolders = DataManager.sharedManager.allFolders()
+        var allFolders = DataManager.shared.allFolders()
         allFolders.sort { folder1, folder2 in
-            let title1 = nameForFolder(folder: folder1)
-            let title2 = nameForFolder(folder: folder2)
+            let title1 = name(for: folder1)
+            let title2 = name(for: folder2)
 
             return PodcastSorter.titleSort(title1: title1, title2: title2)
         }
@@ -41,15 +42,15 @@ class ChoosePodcastFolderModel: ObservableObject {
         availableFolders = allFolders
     }
 
-    func podcastCountForFolder(folder: Folder) -> Int {
+    func podcastCount(for folder: Folder) -> Int {
         if folder.uuid == rootFolder.uuid {
-            return DataManager.sharedManager.countOfPodcastsInRootFolder()
+            return DataManager.shared.countOfPodcastsInRootFolder()
         }
 
-        return DataManager.sharedManager.countOfPodcastsInFolder(folder: folder)
+        return DataManager.shared.countOfPodcastsInFolder(folder: folder)
     }
 
-    func colorForFolder(folder: Folder) -> Color? {
+    func color(for folder: Folder) -> Color? {
         guard folder.uuid != rootFolder.uuid else {
             return nil
         }
@@ -57,7 +58,7 @@ class ChoosePodcastFolderModel: ObservableObject {
         return AppTheme.folderColor(colorInt: folder.color).color
     }
 
-    func nameForFolder(folder: Folder) -> String {
+    func name(for folder: Folder) -> String {
         guard folder.uuid != rootFolder.uuid else { return L10n.folderNoFolder }
 
         return folder.name.isEmpty ? L10n.folderUnnamed : folder.name
@@ -75,14 +76,14 @@ class ChoosePodcastFolderModel: ObservableObject {
         if currentFolder == folder.uuid { return } // already in this folder
 
         updateLastSync(folderUuid: currentFolder)
-        let sortOrder = ServerPodcastManager.shared.highestSortOrderForFolder(folder) + 1
-        DataManager.sharedManager.updatePodcastFolder(podcastUuid: pickingForPodcastUuid, to: folder.uuid, sortOrder: sortOrder)
+        let sortOrder = ServerPodcastManager.shared.highestSortOrder(for: folder) + 1
+        DataManager.shared.updatePodcastFolder(podcastUuid: pickingForPodcastUuid, to: folder.uuid, sortOrder: sortOrder)
         updateLastSync(folderUuid: folder.uuid)
 
         currentFolder = folder.uuid
         loadFolders()
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.folderChanged, object: currentFolder)
+        NotificationCenter.default.post(name: Constants.Notifications.folderChanged, object: currentFolder)
 
         didMoveToFolder = true
     }
@@ -92,12 +93,12 @@ class ChoosePodcastFolderModel: ObservableObject {
 
         updateLastSync(folderUuid: currentFolder)
         let sortOrder = ServerPodcastManager.shared.highestSortOrderForHomeGrid() + 1
-        DataManager.sharedManager.updatePodcastFolder(podcastUuid: pickingForPodcastUuid, to: nil, sortOrder: sortOrder)
+        DataManager.shared.updatePodcastFolder(podcastUuid: pickingForPodcastUuid, to: nil, sortOrder: sortOrder)
 
         currentFolder = rootFolder.uuid
         loadFolders()
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.folderChanged)
+        NotificationCenter.default.post(name: Constants.Notifications.folderChanged, object: nil)
 
         didRemoveFromFolder = true
     }
@@ -105,6 +106,6 @@ class ChoosePodcastFolderModel: ObservableObject {
     private func updateLastSync(folderUuid: String) {
         if folderUuid == rootFolder.uuid { return }
 
-        DataManager.sharedManager.updateFolderSyncModified(folderUuid: folderUuid, syncModified: TimeFormatter.currentUTCTimeInMillis())
+        DataManager.shared.updateFolderSyncModified(folderUuid: folderUuid, syncModified: TimeFormatter.currentUTCTimeInMillis())
     }
 }

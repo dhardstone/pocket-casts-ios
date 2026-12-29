@@ -19,6 +19,7 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
     private static let cellId = "LargeListCell"
 
     private var lastLayedOutWidth = 0 as CGFloat
+    private var lastLayedOutInsets = UIEdgeInsets.zero
 
     private var relatedPodcastID: String? {
         didSet {
@@ -26,8 +27,11 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
         }
     }
     private var podcasts = [DiscoverPodcast]()
+    private var podcastCollection: PodcastCollection?
     private var datetime: String? // Used to track the generation of recommendations
     private weak var delegate: DiscoverDelegate?
+
+    var serverHandler: DiscoverServerHandling = DiscoverServerHandler.shared
     private var item: DiscoverItem?
     private var category: DiscoverCategory?
 
@@ -39,15 +43,17 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
         }
     }
 
-    private var relatedPodcastImageView: PodcastImageView?
-    private var relatedPodcastLabel: UILabel?
-
     override func viewDidLoad() {
         super.viewDidLoad()
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: LargeListSummaryViewController, _) in
+            controller.updateSize()
+        }
 
         (view as? ThemeableView)?.style = .primaryUi02
 
         collectionView.register(UINib(nibName: "LargeListCell", bundle: nil), forCellWithReuseIdentifier: LargeListSummaryViewController.cellId)
+        collectionView.contentInsetAdjustmentBehavior = .never
 
         collectionView.backgroundColor = UIColor.clear
 
@@ -75,18 +81,35 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
         return max(baseHeight, metric.scaledValue(for: baseHeight))
     }
 
+    /// Tighter top padding when this list is shown on a selected-category page (directly
+    /// under the category pills), so the title doesn't sit far below the pills (PCIOS-193).
+    /// The larger xib default is kept for large lists elsewhere in the Discover feed.
+    private static let categoryPageTitleTopPadding: CGFloat = 20
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        if let padding {
+        if category != nil {
+            titleTopConstraint.constant = Self.categoryPageTitleTopPadding
+        } else if let padding {
             titleTopConstraint.constant = padding / 2
         }
 
-        if lastLayedOutWidth != view.bounds.width {
+        if lastLayedOutWidth != view.bounds.width || lastLayedOutInsets != horizontalInsets {
             lastLayedOutWidth = view.bounds.width
+            lastLayedOutInsets = horizontalInsets
             largeListCollectionViewHeight.constant = cellWidth + cellExtraHeight
+            collectionView.collectionViewLayout.invalidateLayout()
             collectionView.layoutIfNeeded()
+            updateInsets()
         }
+    }
+
+    private func updateInsets() {
+        let leadingInset = cellSpacing + horizontalInsets.left
+        collectionView.contentOffset.x -= leadingInset - collectionView.contentInset.left
+        collectionView.contentInset.left = leadingInset
+        collectionView.contentInset.right = horizontalInsets.right
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -172,6 +195,7 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
 
     func populateFrom(item: DiscoverItem, region: String?, category: DiscoverCategory?) {
         podcasts = []
+        podcastCollection = nil
         collectionView.reloadData()
 
         guard let source = item.source else { return }
@@ -195,13 +219,14 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
 
         switch item.cellType() {
         case .largeListWithPodcast:
-            DiscoverServerHandler.shared.discoverPodcastCollection(source: source, authenticated: item.authenticated, completion: { [weak self] podcastCollection in
+            serverHandler.discoverPodcastCollection(source: source, authenticated: item.authenticated, completion: { [weak self] podcastCollection in
                 guard let strongSelf = self, let discoverPodcast = podcastCollection?.podcasts else { return }
 
                 strongSelf.appendPodcasts(discoverPodcast, item: item)
                 strongSelf.datetime = podcastCollection?.datetime
 
                 DispatchQueue.main.async {
+                    strongSelf.podcastCollection = podcastCollection
                     strongSelf.relatedPodcastID = podcastCollection?.featureImage
                     strongSelf.podcastHeaderView?.bottomText = podcastCollection?.title
                     strongSelf.divider.isHidden = false
@@ -209,7 +234,7 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
                 }
             })
         default:
-            DiscoverServerHandler.shared.discoverPodcastList(source: source, authenticated: item.authenticated, completion: { [weak self] podcastList in
+            serverHandler.discoverPodcastList(source: source, authenticated: item.authenticated, completion: { [weak self] podcastList in
                 guard let strongSelf = self, let discoverPodcast = podcastList?.podcasts else { return }
 
                 strongSelf.appendPodcasts(discoverPodcast, item: item)
@@ -241,7 +266,7 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
     @IBAction func showAllTapped(_ sender: Any) {
         guard let delegate, let item else { return }
 
-        delegate.showExpanded(item: item, podcasts: podcasts, podcastCollection: nil, datetime: datetime)
+        delegate.showExpanded(item: item, podcasts: podcasts, podcastCollection: podcastCollection, datetime: datetime)
     }
 
     // MARK: - Page Changed
@@ -263,12 +288,38 @@ class LargeListSummaryViewController: DiscoverPeekViewController, DiscoverSummar
         largeListCollectionViewHeight.constant = cellWidth + cellExtraHeight
         view.setNeedsLayout()
     }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
-        }
-    }
 }
+
+#if DEBUG
+
+import SwiftUI
+
+#Preview("Large list") {
+    let section = LargeListSummaryViewController()
+    section.serverHandler = PreviewDiscoverServerHandler(
+        podcastList: DiscoverPreviewData.podcastList(title: "Trending", podcasts: DiscoverPreviewData.podcasts(8))
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(.largeListSummary, title: "Trending")
+    )
+}
+
+/// The same section in its `large_list_with_podcast` shape: a collection, with the podcast the
+/// recommendations came from drawn in the header.
+#Preview("Large list with podcast") {
+    let section = LargeListSummaryViewController()
+    section.serverHandler = PreviewDiscoverServerHandler(
+        podcastCollection: DiscoverPreviewData.podcastCollection(
+            title: "More like Deep Sleep Sounds",
+            podcasts: DiscoverPreviewData.podcasts(8),
+            featureImage: "82e37e80-755d-0138-eddc-0acc26574db2"
+        )
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(.largeListWithPodcast, title: "Because you follow")
+    )
+}
+
+#endif

@@ -3,6 +3,7 @@ import DifferenceKit
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import SJUtils
 import UIKit
 import UIDeviceIdentifier
 import SwiftUI
@@ -22,79 +23,75 @@ enum PodcastFeedReloadSource {
     }
 }
 
+/// Where the podcast screen was opened from, sent as the `source` property of `podcast_screen_shown`.
+/// The raw values match the ones the Android app sends, so the event can be compared across platforms.
+enum PodcastScreenSource: String {
+    case podcastList = "podcast_list"
+    case search
+    case episodeDetails = "episode_details"
+    case discover
+    case player
+    case bottomShelf = "bottom_shelf"
+    case podcastScreen = "podcast_screen"
+    case shareList = "share_list"
+    case notification
+    case unknown
+}
+
 protocol PodcastActionsDelegate: AnyObject {
-    var hasSimilarShowsPublisher: AnyPublisher<Bool, Never> { get }
     var currentViewModePublisher: AnyPublisher<PodcastViewController.ViewMode, Never> { get }
     func isSummaryExpanded() -> Bool
     func setSummaryExpanded(expanded: Bool)
-    func isDescriptionExpanded() -> Bool
-    func setDescriptionExpanded(expanded: Bool)
 
     func tableView() -> UITableView
     func displayedPodcast() -> Podcast?
-    func episodeCount() -> Int
-    func archivedEpisodeCount() -> Int
 
-    func manageSubscriptionTapped()
     func settingsTapped()
     func fundingTapped()
     func folderTapped()
     func notificationTapped()
     func categoryTapped(_ category: String)
+    func networkTapped(listId: String)
     func subscribe()
     func unsubscribe()
     func refreshArtwork()
-    func searchEpisodes(query: String)
-    func clearSearch()
-    func toggleShowArchived()
-    func showingArchived() -> Bool
-    func archiveAllTapped(playedOnly: Bool)
-    func unarchiveAllTapped()
-    func downloadAllTapped()
-    func queueAllTapped()
-    func downloadableEpisodeCount(items: [ListItem]?) -> Int
-
-    func didActivateSearch()
-
-    func enableMultiSelect()
-
-    var podcastRatingViewModel: PodcastRatingViewModel { get }
-    var ratingView: UIView { get }
 
     func showBookmarks()
     func showEpisodes()
     func showYouMightLike()
     func showLogin(message: String?)
 
-    func shouldDisplayPodcastFeedReloadButton() -> Bool
-    func reloadPodcastFeed(source: PodcastFeedReloadSource)
-
     func open(url: URL)
 }
 
-class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigninDelegate, MultiSelectActionDelegate {
+class PodcastViewController: PCViewController, @MainActor PodcastActionsDelegate, MultiSelectActionDelegate {
     var podcast: Podcast?
     var episodeInfo = [ArraySection<String, ListItem>]()
     var uuidsThatMatchSearch = [String]()
     var featuredPodcast = false
     var listUuid: String?
+    var screenSource: PodcastScreenSource = .unknown
     var summaryExpanded = false
-    var descriptionExpanded = false
     var currentViewMode: ViewMode = .episodes
     var hasSimilarShows = CurrentValueSubject<Bool, Never>(false)
     var isLoadingRecommendations = CurrentValueSubject<Bool, Never>(false)
     var currentViewModeSubject = CurrentValueSubject<ViewMode, Never>(.episodes)
-
-    var hasSimilarShowsPublisher: AnyPublisher<Bool, Never> {
-        hasSimilarShows.eraseToAnyPublisher()
-    }
 
     var currentViewModePublisher: AnyPublisher<ViewMode, Never> {
         currentViewModeSubject.eraseToAnyPublisher()
     }
 
     var recommendations: PodcastCollection?
-    var bookmarkViewModel: BookmarkPodcastListViewModel?
+
+    /// Opens the network the podcast belongs to, tapped in the header.
+    private lazy var networkNavigator: NetworkNavigator = {
+        let navigator = NetworkNavigator(source: .podcastScreenNetwork)
+        navigator.presenter = self
+        return navigator
+    }()
+
+    /// The bookmarks tab, created the first time it's displayed
+    var bookmarkList: BookmarkListController?
 
     enum ViewMode {
         case episodes
@@ -118,10 +115,6 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
     private var podcastInfo: PodcastInfo?
     var loadingPodcastInfo = false
-    lazy var isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        return formatter
-    }()
 
     @IBOutlet var episodesTableTopConstraint: NSLayoutConstraint!
 
@@ -132,6 +125,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             episodesTable.rowHeight = UITableView.automaticDimension
             episodesTable.estimatedRowHeight = 80.0
             episodesTable.allowsMultipleSelectionDuringEditing = true
+            episodesTable.addGestureRecognizer(MultiSelectSwipeGestureRecognizer(owner: self))
             episodesTable.sectionHeaderTopPadding = 0
             episodesTable.separatorStyle = .none
         }
@@ -153,7 +147,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     @MainActor
     var isMultiSelectEnabled = false {
         didSet {
-            setEnclosingTabBarHidden(isMultiSelectEnabled, animated: false)
+            setHidesEnclosingTabBar(isMultiSelectEnabled, animated: false)
             // For non-episode cells we don't enable editing. It needs to be for Bookmarks and already if for You Might Like.
             if currentViewMode == .episodes {
                 self.episodesTable.beginUpdates()
@@ -174,8 +168,13 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             } else {
                 self.selectedEpisodes.removeAll()
             }
+            // The bookmarks tab shows the action bar of the bookmarks lists instead of the table's own footer
+            if currentViewMode == .bookmarks {
+                self.multiSelectFooter.isHidden = true
+            }
             self.updateMultiSelectNavBar()
             searchController?.isOverflowButtonEnabled = !self.isMultiSelectEnabled
+            bookmarkList?.isOverflowButtonEnabled = !self.isMultiSelectEnabled
         }
     }
 
@@ -213,29 +212,12 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
     static let headerSection = 0
     static let allEpisodesSection = 1
-    static let podrollSection = 1
-    static let similarShowsSection = 2
 
     private var isSearching = false
     private var cancellables = Set<AnyCancellable>()
     private var podcastFeedViewModel: PodcastFeedViewModel?
     private var refreshController: PodcastFeedRefreshController?
     private var podcastFeedReloadTooltip: UIViewController?
-
-    // Hosting for the SwiftUI action bar used by the Bookmarks list when embedded
-    private var bookmarksActionBarHost: UIHostingController<AnyView>?
-    private var bookmarksActionBarBottomConstraint: NSLayoutConstraint?
-
-    lazy var ratingView: UIView = {
-        let view = StarRatingView(viewModel: podcastRatingViewModel,
-                                  onRate: { [weak self] in
-            self?.podcastRatingViewModel.update(podcast: self?.podcast, ignoringCache: true)
-        })
-            .padding(.top, 10)
-            .themedUIView
-        view.backgroundColor = .clear
-        return view
-    }()
 
     init(podcast: Podcast) {
         self.podcast = podcast
@@ -250,7 +232,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     init(podcastInfo: PodcastInfo, existingImage: UIImage?) {
-        if let uuid = podcastInfo.uuid, let existingPodcast = DataManager.sharedManager.findPodcast(uuid: uuid, includeUnsubscribed: true) {
+        if let uuid = podcastInfo.uuid, let existingPodcast = DataManager.shared.findPodcast(uuid: uuid, includeUnsubscribed: true) {
             podcast = existingPodcast
             summaryExpanded = !existingPodcast.isSubscribed()
         } else {
@@ -290,11 +272,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             forceCollapsingHeaderIfNeeded()
         }
 
-        let searchController = EpisodeListSearchController()
-        searchController.podcastDelegate = self
-        addChild(searchController)
-        searchController.didMove(toParent: self)
-        self.searchController = searchController
+        setupSearchController()
 
         operationQueue.maxConcurrentOperationCount = 1
 
@@ -354,13 +332,8 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
         listenForBookmarkChanges()
         setupLogin()
-        setupBookmarkViewModel()
 
         setupRefreshControl()
-
-        // Keep external action bar aligned with mini player
-        NotificationCenter.default.addObserver(self, selector: #selector(miniPlayerStatusDidChange), name: Constants.Notifications.miniPlayerDidAppear, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(miniPlayerStatusDidChange), name: Constants.Notifications.miniPlayerDidDisappear, object: nil)
     }
 
     private var isScrolledPastHeader = false
@@ -396,21 +369,8 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         }
     }
 
-    private func setupBookmarkViewModel() {
-        guard let podcast else { return }
-
-        let sortOption = Settings.podcastBookmarksSort
-        let viewModel = BookmarkPodcastListViewModel(podcast: podcast,
-                                                      bookmarkManager: PlaybackManager.shared.bookmarkManager,
-                                                      sortOption: sortOption)
-        viewModel.analyticsSource = .podcasts
-        viewModel.router = self
-
-        self.bookmarkViewModel = viewModel
-    }
-
     func showLogin(message: String?) {
-        let loginViewController = LoginCoordinator.make()
+        let loginViewController = LoginCoordinator.make(traitCollection: traitCollection)
         present(loginViewController, animated: true)
         if let message {
             Toast.show(message)
@@ -504,7 +464,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
         hasAppearedAlready = true // we use this so the page doesn't double load from viewDidLoad and viewDidAppear
 
-        var properties = ["uuid": podcastUUID]
+        var properties = ["uuid": podcastUUID, "source": screenSource.rawValue]
         if let listUuid {
             properties["list_id"] = listUuid
         }
@@ -567,16 +527,16 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     @objc private func searchRequested() {
-        guard podcast != nil, let searchBar = searchController?.searchTextField else { return }
+        guard podcast != nil else { return }
 
-        searchBar.becomeFirstResponder()
+        searchController?.beginEditing()
     }
 
     @objc private func colorsDidDownload(_ notification: Notification) {
         guard let uuidLoaded = notification.object as? String else { return }
 
         if let uuid = podcast?.uuid, uuid == uuidLoaded {
-            if let podcast = DataManager.sharedManager.findPodcast(uuid: uuid, includeUnsubscribed: true) {
+            if let podcast = DataManager.shared.findPodcast(uuid: uuid, includeUnsubscribed: true) {
                 self.podcast = podcast
             }
             updateColors()
@@ -584,6 +544,9 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     func reloadData() {
+        if currentViewMode == .bookmarks {
+            bookmarkList?.rebuildRows()
+        }
         episodesTable.reloadData()
     }
 
@@ -600,7 +563,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     @objc private func podcastUpdated(_ notification: Notification) {
         guard let podcastUuid = notification.object as? String, podcastUuid == podcast?.uuid else { return }
 
-        podcast = DataManager.sharedManager.findPodcast(uuid: podcastUuid, includeUnsubscribed: true)
+        podcast = DataManager.shared.findPodcast(uuid: podcastUuid, includeUnsubscribed: true)
         if viewIfLoaded?.window != nil {
             refreshEpisodes()
         }
@@ -609,7 +572,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     @objc private func folderChanged(_ notification: Notification) {
         guard let podcastUuid = podcast?.uuid else { return }
 
-        podcast = DataManager.sharedManager.findPodcast(uuid: podcastUuid, includeUnsubscribed: true)
+        podcast = DataManager.shared.findPodcast(uuid: podcastUuid, includeUnsubscribed: true)
         if viewIfLoaded?.window != nil {
             refreshEpisodes()
         }
@@ -642,7 +605,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
                 let podcastUuid = podcast.uuid
                 Task {
                     await PodcastManager.shared.deletePodcastIfUnused(podcast)
-                    if let _ = DataManager.sharedManager.findPodcast(uuid: podcastUuid, includeUnsubscribed: true) {
+                    if let _ = DataManager.shared.findPodcast(uuid: podcastUuid, includeUnsubscribed: true) {
                         // podcast wasn't deleted, but needs to be updated
                         loadLocalEpisodes(podcast: podcast, animated: false)
                         checkIfPodcastNeedsUpdating()
@@ -661,7 +624,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     func loadLocalEpisodes(podcast: Podcast, animated: Bool) {
-        let uuidsToFilter = (searchController?.searchInProgress() ?? false) ? uuidsThatMatchSearch : nil
+        let uuidsToFilter = searchUuidsToFilter
         let refreshOperation = PodcastEpisodesRefreshOperation(podcast: podcast, uuidsToFilter: uuidsToFilter) { [weak self] newData in
             guard let self else { return }
 
@@ -671,12 +634,12 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             var finalData = newData
             var needsNoEpisodesMessage = false
             var needsNoSearchResultsMessage = false
-            let searching = self.searchController?.searchTextField?.text?.count ?? 0 > 0
+            let searching = self.searchController?.searchText.isEmpty == false
             if podcast.podcastGrouping() == .none {
-                let episodeLimit = Int(podcast.autoArchiveEpisodeLimitCount)
+                let episodeLimit = Int(podcast.autoArchiveEpisodeLimit)
                 var episodes = newData[safe: 1]?.elements
                 let episodeCount = episodes?.count ?? 0
-                if episodeCount > 0, episodeLimit > 0, podcast.isAutoArchiveOverridden {
+                if episodeCount > 0, episodeLimit > 0, podcast.overrideGlobalArchive {
                     var indexToInsertAt = -1
 
                     let episodeSortOrder = podcast.podcastSortOrder
@@ -716,35 +679,52 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
                 finalData[1] = ArraySection(model: "episodes", elements: [placeholder])
             } else if needsNoEpisodesMessage {
                 let archivedCount = self.archivedEpisodeCount()
-                let message = L10n.podcastArchivedMsg(archivedCount.localized())
-                let placeholder = AllArchivedPlaceholder(archived: archivedCount, message: message)
-                finalData[1] = ArraySection(model: "episodes", elements: [placeholder])
+                if archivedCount > 0 {
+                    let message = archivedCount == 1 ? L10n.podcastArchivedMsgSingular : L10n.podcastArchivedMsg(archivedCount.localized())
+                    let placeholder = AllArchivedPlaceholder(archived: archivedCount, message: message)
+                    finalData[1] = ArraySection(model: "episodes", elements: [placeholder])
+                }
             }
 
             if animated {
-                let oldData = self.episodeInfo
-                let changeSet = StagedChangeset(source: oldData, target: finalData)
-                do {
-                    try SJCommonUtils.catchException {
-                        self.episodesTable.reload(using: changeSet, with: .none, setData: { data in
-                            self.episodeInfo = data
-                        })
-                    }
-                } catch {
-                    self.episodeInfo = finalData
-                    reloadData()
-                }
+                self.updateEpisodeInfo(finalData, animation: .none)
             } else {
                 self.episodeInfo = finalData
                 reloadData()
             }
-            self.searchController?.episodesDidReload()
+            self.updateSearchHeader(uuidsToFilter: uuidsToFilter)
             if self.isMultiSelectEnabled {
                 self.updateSelectAllBtn()
             }
         }
 
         operationQueue.addOperation(refreshOperation)
+    }
+
+    func removeEpisodeRow(uuid: String) {
+        for (section, items) in episodeInfo.enumerated() {
+            guard let row = items.elements.firstIndex(where: { ($0 as? ListEpisode)?.episode.uuid == uuid }) else { continue }
+
+            operationQueue.cancelAllOperations()
+            var newData = episodeInfo
+            newData[section].elements.remove(at: row)
+            updateEpisodeInfo(newData, animation: .automatic)
+            return
+        }
+    }
+
+    private func updateEpisodeInfo(_ newData: [ArraySection<String, ListItem>], animation: UITableView.RowAnimation) {
+        let changeSet = StagedChangeset(source: episodeInfo, target: newData)
+        do {
+            try SJCommonUtils.catchException {
+                self.episodesTable.reload(using: changeSet, with: animation, setData: { data in
+                    self.episodeInfo = data
+                })
+            }
+        } catch {
+            episodeInfo = newData
+            reloadData()
+        }
     }
 
     @objc func hideSearchKeyboard() {
@@ -758,7 +738,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
         let optionsPicker = OptionsPicker(title: nil)
         let refreshAction = OptionAction(label: L10n.podcastRefreshArtwork, icon: "option-download-retry") {
-            ImageManager.sharedManager.clearCache(podcastUuid: podcast.uuid, recacheWhenDone: true)
+            ImageManager.shared.clearCache(podcastUuid: podcast.uuid, recacheWhenDone: true)
         }
         optionsPicker.addAction(action: refreshAction)
 
@@ -775,19 +755,18 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             }
         }
 
-        let label = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.unsubscribe
         let title: String
         let message: String?
         if downloadedCount > 0 {
             title = L10n.downloadedFilesConf(downloadedCount)
-            message = FeatureFlag.useFollowNaming.enabled ? L10n.downloadedFilesConfMessageNew : L10n.downloadedFilesConfMessage
+            message = L10n.downloadedFilesConfMessageNew
         } else {
-            title = L10n.areYouSure
+            title = L10n.podcastUnfollowConfirmationTitle(podcast?.title ?? "")
             message = nil
         }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: L10n.cancel, style: .cancel))
-        alert.addAction(UIAlertAction(title: label, style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: L10n.unfollow, style: .destructive) { [weak self] _ in
             self?.performUnsubscribe()
         })
         present(alert, animated: true)
@@ -809,8 +788,8 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         podcast.subscribed = 1
         podcast.syncStatus = SyncStatus.notSynced.rawValue
         podcast.autoDownloadSetting = (FeatureFlag.autoDownloadOnSubscribe.enabled && Settings.autoDownloadEnabled() && Settings.autoDownloadOnFollow() ? AutoDownloadSetting.latest : AutoDownloadSetting.off).rawValue
-        DataManager.sharedManager.save(podcast: podcast)
-        ServerPodcastManager.shared.updateLatestEpisodeInfo(podcast: podcast, setDefaults: true, autoDownloadLimit: Settings.autoDownloadOnFollow() ? Settings.autoDownloadLimits().rawValue : 0)
+        DataManager.shared.save(podcast: podcast)
+        ServerPodcastManager.shared.updateLatestEpisodeInfo(podcast: podcast, setDefaults: true, autoDownloadLimit: Settings.autoDownloadOnFollow() ? Settings.autoDownloadLimits.rawValue : 0)
         loadLocalEpisodes(podcast: podcast, animated: true)
 
         if featuredPodcast {
@@ -876,18 +855,6 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         }
     }
 
-    func isDescriptionExpanded() -> Bool {
-        descriptionExpanded
-    }
-
-    func setDescriptionExpanded(expanded: Bool) {
-        descriptionExpanded = expanded
-    }
-
-    @objc private func miniPlayerStatusDidChange() {
-        updateBookmarksActionBarBottomConstraint()
-    }
-
     func tableView() -> UITableView {
         episodesTable
     }
@@ -896,16 +863,20 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         podcast
     }
 
-    func episodeCount() -> Int {
-        guard let podcast else { return 0 }
-
-        return DataManager.sharedManager.count(query: "SELECT COUNT(*) FROM \(DataManager.episodeTableName) WHERE podcast_id == ?", values: [podcast.id])
+    var searchUuidsToFilter: [String]? {
+        isSearching ? uuidsThatMatchSearch : nil
     }
 
-    func archivedEpisodeCount() -> Int {
+    func episodeCount(uuidsToFilter: [String]? = nil) -> Int {
         guard let podcast else { return 0 }
 
-        return DataManager.sharedManager.count(query: "SELECT COUNT(*) FROM \(DataManager.episodeTableName) WHERE podcast_id == ? AND archived = 1", values: [podcast.id])
+        return EpisodesDataManager().episodeCount(for: podcast, uuidsToFilter: uuidsToFilter)
+    }
+
+    func archivedEpisodeCount(uuidsToFilter: [String]? = nil) -> Int {
+        guard let podcast else { return 0 }
+
+        return EpisodesDataManager().archivedEpisodeCount(for: podcast, uuidsToFilter: uuidsToFilter)
     }
 
     func settingsTapped() {
@@ -913,7 +884,18 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
         let settingsController = PodcastSettingsViewController(podcast: podcast)
         settingsController.episodes = episodeInfo
-        navigationController?.pushViewController(settingsController, animated: true)
+        // Check the window's traits: MainTabBarController can leave its children with a compact horizontal size class on iPad
+        if let windowTraits = view.window?.traitCollection, windowTraits.horizontalSizeClass == .regular, windowTraits.verticalSizeClass == .regular {
+            settingsController.onUnsubscribe = { [weak self] in
+                self?.dismiss(animated: true)
+                self?.navigationController?.popToRootViewController(animated: true)
+            }
+            let navController = SJUIUtils.navController(for: settingsController)
+            navController.modalPresentationStyle = .formSheet
+            present(navController, animated: true)
+        } else {
+            navigationController?.pushViewController(settingsController, animated: true)
+        }
         Analytics.track(.podcastScreenSettingsTapped)
     }
 
@@ -921,19 +903,6 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         Analytics.track(.podcastScreenFundingTapped, properties: ["podcast_uuid": podcast?.uuid ?? ""])
         guard let urlString = podcast?.fundingURL, let url = URL(string: urlString) else { return }
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
-    }
-
-    func manageSubscriptionTapped() {
-        guard SyncManager.isUserLoggedIn() else {
-            let signinPage = SyncSigninViewController()
-            signinPage.delegate = self
-
-            navigationController?.pushViewController(signinPage, animated: true)
-            return
-        }
-        guard let podcast, let bundle = SubscriptionHelper.bundleSubscriptionForPodcast(podcastUuid: podcast.uuid) else { return }
-        let subscriptionController = SupporterPodcastViewController(bundleSubscription: bundle)
-        navigationController?.pushViewController(subscriptionController, animated: true)
     }
 
     func didActivateSearch() {
@@ -951,7 +920,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     func folderTapped() {
         Analytics.track(.podcastScreenFolderTapped)
         if !SubscriptionHelper.hasActiveSubscription() {
-            NavigationManager.sharedManager.showUpsellView(from: self, source: .folders)
+            NavigationManager.shared.showUpsellView(from: self, source: .folders)
             return
         }
 
@@ -971,59 +940,71 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         guard let podcast else {
             return
         }
-        let newValue = !podcast.isPushEnabled
+        let newValue = !podcast.pushEnabled
         Analytics.track(.podcastScreenNotificationsTapped, properties: ["enabled": newValue])
         NotificationsHelper.shared.setNotificationsEnabled(newValue, for: podcast)
     }
 
     func categoryTapped(_ category: String) {
-        NavigationManager.sharedManager.navigateTo(NavigationManager.discoverPageKey, data: [NavigationManager.discoverCategoryKey: category])
+        NavigationManager.shared.navigateTo(.discoverPage(category: category))
         Analytics.track(.podcastScreenCategoryTapped, properties: ["category": category])
     }
 
+    func networkTapped(listId: String) {
+        Analytics.track(.podcastScreenNetworkTapped, properties: ["podcast_uuid": podcast?.uuid ?? "", "list_id": listId])
+        networkNavigator.show(listId: listId)
+    }
+
     func searchEpisodes(query: String) {
+        guard !query.isEmpty else {
+            clearSearch()
+            return
+        }
+
+        // don't allow searching for less than 2 characters
+        guard query.count > 1 else { return }
+
+        searchController?.isLoading = true
         performEpisodeSearch(query: query)
+
         if !isSearching {
             isSearching = true
             Analytics.track(.podcastScreenSearchPerformed)
         }
     }
 
-    func clearSearch() {
+    private func clearSearch() {
         guard let podcast else { return }
 
+        searchController?.isLoading = false
+        isSearching = false
         uuidsThatMatchSearch.removeAll()
         loadLocalEpisodes(podcast: podcast, animated: true)
-        isSearching = false
         Analytics.track(.podcastScreenSearchCleared)
     }
 
     func toggleShowArchived() {
         guard let podcast else { return }
 
-        podcast.shouldShowArchived = !podcast.shouldShowArchived
-        DataManager.sharedManager.save(podcast: podcast)
+        podcast.showArchived = !podcast.showArchived
+        DataManager.shared.save(podcast: podcast)
         loadLocalEpisodes(podcast: podcast, animated: true)
 
-        Analytics.track(.podcastScreenToggleArchived, properties: ["show_archived": podcast.shouldShowArchived])
+        Analytics.track(.podcastScreenToggleArchived, properties: ["show_archived": podcast.showArchived])
     }
 
     func showingArchived() -> Bool {
-        podcast?.shouldShowArchived ?? false
+        podcast?.showArchived ?? false
     }
 
-    func archiveAllTapped(playedOnly: Bool) {
-        archiveAll(playedOnly: playedOnly)
-    }
-
-    func unarchiveAllTapped() {
+    func unarchiveAll() {
         guard let podcast else { return }
 
-        DispatchQueue.global().async {
-            DataManager.sharedManager.markAllUnarchivedForPodcast(id: podcast.id)
+        DispatchQueue.global().async { [self] in
+            DataManager.shared.markAllUnarchived(forPodcastId: podcast.id)
 
             AnalyticsEpisodeHelper.shared.currentSource = .podcastScreen
-            AnalyticsEpisodeHelper.shared.bulkUnarchiveEpisodes(count: self.episodeCount())
+            AnalyticsEpisodeHelper.shared.bulkUnarchiveEpisodes(count: EpisodesDataManager().episodeCount(for: podcast))
 
             DispatchQueue.main.async { [weak self] in
                 guard let strongSelf = self else { return }
@@ -1034,11 +1015,9 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     func archiveAll(playedOnly: Bool = false) {
-        guard let podcast else { return }
+        guard let podcast, let allObjects = episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
 
         DispatchQueue.global().async { [weak self] in
-            guard let allObjects = self?.episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
-
             var count = 0
             for object in allObjects {
                 guard let listEpisode = object as? ListEpisode else { continue }
@@ -1059,9 +1038,11 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         }
     }
 
-    func downloadAllTapped() {
+    func downloadAll() {
+        guard let allObjects = episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
+
         DispatchQueue.global().async { [weak self] in
-            guard let self, let allObjects = self.episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
+            guard let self else { return }
 
             let episodes = allObjects.compactMap { ($0 as? ListEpisode)?.episode }
             AnalyticsEpisodeHelper.shared.currentSource = .podcastScreen
@@ -1103,7 +1084,9 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         }
         if allDownloaded {
             return .init(label: L10n.removeAll, icon: "episode-remove-download") {
-                EpisodeManager.removeDownloadForEpisodes(episodes)
+                if !EpisodeManager.removeDownload(for: episodes) {
+                    Toast.show(L10n.playerEpisodeDownloadKept)
+                }
                 Analytics.track(.podcastScreenSeasonOptionsRemoveAllTapped, properties: ["season": season])
             }
         } else {
@@ -1117,7 +1100,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     private func archiveActionForSeason(_ season: Int) -> OptionAction? {
         guard let podcast else { return nil }
         let unarchivedQuery = "SELECT COUNT(*) FROM \(DataManager.episodeTableName) WHERE podcast_id = ? AND archived = 0 AND seasonNumber = ?"
-        let unarchivedCount = DataManager.sharedManager.count(query: unarchivedQuery, values: [podcast.id, season])
+        let unarchivedCount = DataManager.shared.count(query: unarchivedQuery, values: [podcast.id, season])
         if unarchivedCount > 0 {
             return OptionAction(label: L10n.podcastArchiveAll, icon: "options-archiveall") { [weak self] in
                 self?.archiveAllSeasonTapped(season: season)
@@ -1189,7 +1172,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         EpisodeManager.bulkUnarchive(episodes: episodes)
     }
 
-    func downloadItems(allObjects: [ListItem]) {
+    nonisolated func downloadItems(allObjects: [ListItem]) {
         var queuedEpisodes = 0
         for object in allObjects {
             guard let listEpisode = object as? ListEpisode else { continue }
@@ -1206,14 +1189,16 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         }
     }
 
-    func queueAllTapped() {
+    func queueAll() {
+        guard let allObjects = episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
+
         DispatchQueue.global().async { [weak self] in
-            guard let self, let allObjects = self.episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
+            guard let self else { return }
             self.queueItems(allObjects: allObjects)
         }
     }
 
-    func queueItems(allObjects: [ListItem]) {
+    nonisolated func queueItems(allObjects: [ListItem]) {
         var queuedEpisodes = 0
         for object in allObjects {
             guard let listEpisode = object as? ListEpisode else { continue }
@@ -1250,110 +1235,19 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         isMultiSelectEnabled = true
     }
 
-    // MARK: - External Bookmarks Action Bar
-
-    func updateBookmarksActionBar(state: ExternalActionBarState, viewModel: BookmarkPodcastListViewModel) {
-        if state.isMultiSelecting {
-            // Ensure top nav/selection header matches multiselect state
-            if !isMultiSelectEnabled {
-                isMultiSelectEnabled = true
-            }
-            // Hide the table's native multiSelectFooter; we present a SwiftUI bar instead
-            multiSelectFooter.isHidden = true
-
-            let actions: [ActionBarView<ThemedActionBarStyle>.Action] = makeBookmarkActions(BookmarkActionConfig(
-                showShare: state.showShare,
-                showEdit: state.showEdit,
-                onShare: { viewModel.shareSelectedBookmarks() },
-                onEdit: { viewModel.editSelectedBookmarks() },
-                onDelete: { viewModel.deleteSelectedBookmarks() }
-            ))
-
-            let bar = ActionBarView(title: state.title, style: ThemedActionBarStyle(), actions: actions)
-                .padding(.bottom) // match internal spacing
-
-            if let host = bookmarksActionBarHost {
-                host.rootView = AnyView(bar)
-            } else {
-                let host = UIHostingController(rootView: AnyView(bar))
-                host.view.backgroundColor = .clear
-                bookmarksActionBarHost = host
-
-                addChild(host)
-                view.addSubview(host.view)
-                host.view.translatesAutoresizingMaskIntoConstraints = false
-
-                let bottom = host.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
-                bookmarksActionBarBottomConstraint = bottom
-
-                NSLayoutConstraint.activate([
-                    host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                    host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    bottom
-                ])
-
-                host.didMove(toParent: self)
-
-                // Ensure initial layout has the correct offset without animating from the top
-                updateBookmarksActionBarBottomConstraint(animated: false)
-            }
-
-            if state.visible {
-                // Subsequent updates can animate
-                updateBookmarksActionBarBottomConstraint(animated: true)
-            } else {
-                // If not visible (no selected items), remove bar if present
-                removeBookmarksActionBar()
-            }
-            // Keep Select All button title in sync
-            updateSelectAllBtn()
-        } else {
-            removeBookmarksActionBar()
-            if isMultiSelectEnabled {
-                isMultiSelectEnabled = false
-            }
-        }
-    }
-
-    private func updateBookmarksActionBarBottomConstraint(animated: Bool = true) {
-        guard let bottom = bookmarksActionBarBottomConstraint else { return }
-        guard let host = bookmarksActionBarHost else { return }
-        bottom.constant = -bookmarksActionBarBottomOffset()
-        if animated {
-            UIView.animate(withDuration: 0.1) { host.view.layoutIfNeeded(); self.view.layoutIfNeeded() }
-        } else {
-            host.view.layoutIfNeeded()
-            self.view.layoutIfNeeded()
-        }
-    }
-
-    func removeBookmarksActionBar() {
-        if let host = bookmarksActionBarHost {
-            host.willMove(toParent: nil)
-            host.view.removeFromSuperview()
-            host.removeFromParent()
-        }
-        bookmarksActionBarHost = nil
-        bookmarksActionBarBottomConstraint = nil
-    }
-
-    private func bookmarksActionBarBottomOffset() -> CGFloat {
-        Constants.effectiveMiniPlayerOffset
-    }
-
     private func showPodcastFolderMoveOptions(currentFolderUuid: String) {
-        guard let podcast, let folder = DataManager.sharedManager.findFolder(uuid: currentFolderUuid) else { return }
+        guard let podcast, let folder = DataManager.shared.findFolder(uuid: currentFolderUuid) else { return }
 
         let optionsPicker = OptionsPicker(title: folder.name.localizedUppercase)
         let removeAction = OptionAction(label: L10n.folderRemoveFrom.localizedCapitalized, icon: "folder-remove") {
             podcast.sortOrder = ServerPodcastManager.shared.highestSortOrderForHomeGrid() + 1
             podcast.folderUuid = nil
             podcast.syncStatus = SyncStatus.notSynced.rawValue
-            DataManager.sharedManager.save(podcast: podcast)
+            DataManager.shared.save(podcast: podcast)
 
-            DataManager.sharedManager.updateFolderSyncModified(folderUuid: currentFolderUuid, syncModified: TimeFormatter.currentUTCTimeInMillis())
+            DataManager.shared.updateFolderSyncModified(folderUuid: currentFolderUuid, syncModified: TimeFormatter.currentUTCTimeInMillis())
 
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.folderChanged, object: currentFolderUuid)
+            NotificationCenter.default.post(name: Constants.Notifications.folderChanged, object: currentFolderUuid)
 
             Analytics.track(.folderPodcastModalOptionTapped, properties: ["option": "remove"])
         }
@@ -1369,7 +1263,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         optionsPicker.addAction(action: changeFolderAction)
 
         let goToFolderAction = OptionAction(label: L10n.folderGoTo.localizedCapitalized, icon: "folder-goto") {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.folderPageKey, data: [NavigationManager.folderKey: folder])
+            NavigationManager.shared.navigateTo(.folderPage(folder))
             Analytics.track(.folderPodcastModalOptionTapped, properties: ["option": "go_to"])
         }
         optionsPicker.addAction(action: goToFolderAction)
@@ -1384,7 +1278,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
         let chooseFolderView = ChoosePodcastFolderView(model: model) { [weak self] _ in
             self?.dismiss(animated: true, completion: nil)
         }
-        let hostingController = PCHostingController(rootView: chooseFolderView.environmentObject(Theme.sharedTheme))
+        let hostingController = PCHostingController(rootView: chooseFolderView.environmentObject(Theme.shared))
 
         present(hostingController, animated: true, completion: nil)
     }
@@ -1394,13 +1288,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     }
 
     func showBookmarks() {
-        if FeatureFlag.podcastBookmarksInline.enabled {
-            switchViewMode(to: .bookmarks)
-        } else {
-            guard let podcast else { return }
-            let controller = BookmarksPodcastListController(podcast: podcast)
-            present(controller, animated: true)
-        }
+        switchViewMode(to: .bookmarks)
     }
 
     func showYouMightLike() {
@@ -1423,7 +1311,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             // so resolve the contrast color off the main thread and apply when ready.
             let uuid = podcastUUID
             Task.detached(priority: .utility) { [refreshControl = controller.refreshControl] in
-                guard let image = ImageManager.sharedManager.cachedImageFor(podcastUuid: uuid, size: .grid) else { return }
+                guard let image = ImageManager.shared.cachedImageFor(podcastUuid: uuid, size: .grid) else { return }
                 let isDark = image.isDark
                 await MainActor.run {
                     refreshControl.customTintColor = isDark ? .white : .black
@@ -1454,15 +1342,6 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
                 self?.loadPodcastInfo()
             }
         }
-    }
-
-    func refreshPodcastFeed() {
-        // In case the FF is switched off
-        guard shouldDisplayPodcastFeedReloadButton() else {
-            refreshController?.refreshControl.endRefreshing()
-            return
-        }
-        reloadPodcastFeed(source: .refreshControl)
     }
 
     func open(url: URL) {
@@ -1540,7 +1419,9 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             popoverPresentationController.permittedArrowDirections = [.down]
             popoverPresentationController.sourceView = button
             popoverPresentationController.sourceRect = button.bounds
-            popoverPresentationController.backgroundColor = ThemeColor.primaryUi01()
+            if !LiquidGlass.isEnabled {
+                popoverPresentationController.backgroundColor = ThemeColor.primaryUi01()
+            }
         }
         return vc
     }
@@ -1600,38 +1481,12 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
             popoverPresentationController.permittedArrowDirections = [.down]
             popoverPresentationController.sourceView = sourceView
             popoverPresentationController.sourceRect = sourceRect
-            popoverPresentationController.backgroundColor = ThemeColor.primaryUi01()
+            if !LiquidGlass.isEnabled {
+                popoverPresentationController.backgroundColor = ThemeColor.primaryUi01()
+            }
         }
         present(vc, animated: true)
         return vc
-    }
-
-    // MARK: - Long press actions
-
-    func archiveAll(startingAt: Episode) {
-        guard let podcast else { return }
-
-        DispatchQueue.global().async { [weak self] in
-            guard let allObjects = self?.episodeInfo[safe: 1]?.elements, !allObjects.isEmpty else { return }
-
-            var haveFoundFirst = false
-            for object in allObjects {
-                guard let listEpisode = object as? ListEpisode else { continue }
-
-                if !haveFoundFirst, listEpisode.episode.uuid != startingAt.uuid { continue }
-
-                haveFoundFirst = true
-                if listEpisode.episode.archived { continue }
-
-                EpisodeManager.archiveEpisode(episode: listEpisode.episode, fireNotification: false)
-            }
-
-            DispatchQueue.main.async { [weak self] in
-                guard let strongSelf = self else { return }
-
-                strongSelf.loadLocalEpisodes(podcast: podcast, animated: false)
-            }
-        }
     }
 
     // MARK: - Accessibility fix
@@ -1642,12 +1497,6 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
     override func accessibilityPerformEscape() -> Bool {
         navigationController?.popViewController(animated: true)
         return true
-    }
-
-    // MARK: - SyncSigninDelegate
-
-    func signingProcessCompleted() {
-        navigationController?.popToViewController(self, animated: true)
     }
 
     @MainActor
@@ -1689,7 +1538,7 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
 
     private func switchViewMode(to mode: ViewMode) {
         // Clear any externally presented action bar when switching modes
-        removeBookmarksActionBar()
+        bookmarkList?.removeActionBar()
         if isMultiSelectEnabled {
             isMultiSelectEnabled = false
         }
@@ -1708,10 +1557,14 @@ class PodcastViewController: PCViewController, PodcastActionsDelegate, SyncSigni
                 }
             }
         case .bookmarks:
-            if bookmarkViewModel == nil {
-                setupBookmarkViewModel()
+            if bookmarkList == nil {
+                setupBookmarkList() // Reloads on init
+            } else {
+                bookmarkList?.viewModel.reload()
             }
-            bookmarkViewModel?.reload()
+
+            // The multi select state is kept when switching between the tabs
+            bookmarkList?.updateActionBar()
         }
         Analytics.track(.podcastsScreenTabTapped, properties: ["value": mode.analyticsValue])
         reloadData()
@@ -1744,7 +1597,7 @@ extension PodcastViewController: UIPopoverPresentationControllerDelegate {
     }
 }
 
-extension PodcastViewController: SFSafariViewControllerDelegate {
+extension PodcastViewController: @MainActor SFSafariViewControllerDelegate {
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
         controller.delegate = nil
     }
@@ -1753,13 +1606,12 @@ extension PodcastViewController: SFSafariViewControllerDelegate {
 // MARK: - BookmarkListRouter
 
 extension PodcastViewController: BookmarkListRouter {
-    func bookmarkPlay(_ bookmark: Bookmark) {
-        PlaybackManager.shared.playBookmark(bookmark, source: .podcasts)
+    func bookmarkPlay(_ bookmark: Bookmark) async throws {
+        try await PlaybackManager.shared.playBookmark(bookmark, source: .podcasts)
     }
 
     func bookmarkEdit(_ bookmark: Bookmark) {
-        let controller = BookmarkEditTitleViewController(manager: PlaybackManager.shared.bookmarkManager, bookmark: bookmark, state: .updating)
-        controller.source = .podcasts
+        let controller = BookmarkEditTitleViewController(manager: PlaybackManager.shared.bookmarkManager, bookmark: bookmark, state: .updating, style: .themed, source: .podcasts)
 
         present(controller, animated: true)
     }

@@ -102,8 +102,8 @@ extension PlaylistDetailViewController {
         let playlist = self.viewModel.playlist
         playlist.syncStatus = SyncStatus.notSynced.rawValue
         viewModel.update(playlist: playlist)
-        DataManager.sharedManager.save(playlist: viewModel.playlist)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.playlistChanged, object: viewModel.playlist)
+        DataManager.shared.save(playlist: viewModel.playlist)
+        NotificationCenter.default.post(name: Constants.Notifications.playlistChanged, object: viewModel.playlist)
     }
 
     // MARK: - Edit Episodes order
@@ -183,11 +183,9 @@ extension PlaylistDetailViewController {
     }
 
     private func start(action: ActionType, forAllEpisodes episodes: [ListEpisode]) {
-        DispatchQueue.global().async { [weak self] in
-            guard let self else { return }
+        if episodes.isEmpty { return }
 
-            if self.viewModel.episodes.isEmpty { return }
-
+        DispatchQueue.global().async {
             var queuedEpisodes = 0
             for listEpisode in episodes {
                 if listEpisode.episode.downloading() || listEpisode.episode.downloaded(pathFinder: DownloadManager.shared) || listEpisode.episode.queued() {

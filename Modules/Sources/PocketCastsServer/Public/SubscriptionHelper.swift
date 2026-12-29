@@ -22,11 +22,6 @@ open class SubscriptionHelper: NSObject {
         Self.activeTier
     }
 
-    /// Returns the users active subscription type or .none if they don't currently have one
-    public static var activeSubscriptionType: SubscriptionType {
-        hasActiveSubscription() ? subscriptionType() : .none
-    }
-
     /// Returns the users active subscription tier or .none if they don't currently have one
     public static var activeTier: SubscriptionTier {
         guard hasActiveSubscription() else {
@@ -174,15 +169,6 @@ open class SubscriptionHelper: NSObject {
         SubscriptionType(rawValue: UserDefaults.standard.integer(forKey: ServerConstants.UserDefaults.subscriptionType)) ?? SubscriptionType.none
     }
 
-    public class func setSubscriptionPodcasts(_ value: [PodcastSubscription]) {
-        do {
-            let data = try PropertyListEncoder().encode(value)
-            UserDefaults.standard.set(data, forKey: ServerConstants.UserDefaults.subscriptionPodcasts)
-        } catch {
-            print("failed to encode subscription podcasts")
-        }
-    }
-
     public class func subscriptionPodcasts() -> [PodcastSubscription]? {
         guard let data = UserDefaults.standard.data(forKey: ServerConstants.UserDefaults.subscriptionPodcasts), let subscriptions = try? PropertyListDecoder().decode([PodcastSubscription].self, from: data) else {
             return nil
@@ -190,49 +176,12 @@ open class SubscriptionHelper: NSObject {
         return subscriptions
     }
 
-    public class func subscriptionForPodcast(uuid: String) -> PodcastSubscription? {
+    public class func subscription(forPodcastUuid uuid: String) -> PodcastSubscription? {
         guard let allSubscriptions = subscriptionPodcasts() else { return nil }
 
         return allSubscriptions.first { podcastSubscription -> Bool in
             podcastSubscription.uuid == uuid
         }
-    }
-
-    public class func numActiveSubscriptionBundles() -> Int {
-        guard let bundles = subscriptionBundles() else {
-            return 0
-        }
-        return bundles.count
-    }
-
-    public class func subscriptionBundles() -> [BundleSubscription]? {
-        guard let subscriptions = subscriptionPodcasts() else { return nil }
-        var bundles = [BundleSubscription]()
-
-        for subscription in subscriptions {
-            if let existingIndex = bundles.firstIndex(where: { $0.bundleUuid == subscription.bundleUuid }) {
-                var existingBundle = bundles[existingIndex]
-                bundles.remove(at: existingIndex)
-                existingBundle.podcasts.append(subscription)
-                bundles.insert(existingBundle, at: existingIndex)
-            } else {
-                let newBundle = BundleSubscription(bundleUuid: subscription.bundleUuid, podcasts: [subscription])
-                bundles.append(newBundle)
-            }
-        }
-        return bundles
-    }
-
-    public class func bundleSubscriptionForPodcast(podcastUuid: String) -> BundleSubscription? {
-        guard let bundles = subscriptionBundles() else {
-            return nil
-        }
-        for bundle in bundles {
-            if bundle.podcasts.contains(where: { $0.uuid == podcastUuid }) {
-                return bundle
-            }
-        }
-        return nil
     }
 
     // MARK: Banner AD

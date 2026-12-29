@@ -76,20 +76,26 @@ class TimeSlider: UIView {
     // MARK: - View Methods
 
     override func awakeFromNib() {
-        let tLayer = timeLayer()
-        tLayer.contentsScale = UIScreen.main.scale
-        tLayer.leftColor = leftColor.cgColor
-        tLayer.rightColor = rightColor.cgColor
-        tLayer.animationColor = animationColor.cgColor
-        tLayer.circleColor = circleColor.cgColor
-        tLayer.popupColor = popupColor
-        tLayer.popupTextColor = popupTextColor
-        tLayer.popupScale = 0
-        textStyle.alignment = NSTextAlignment.center
-        tLayer.textStyle = textStyle
+        MainActor.assumeIsolated {
+            let tLayer = timeLayer()
+            tLayer.contentsScale = traitCollection.displayScale
+            tLayer.leftColor = leftColor.cgColor
+            tLayer.rightColor = rightColor.cgColor
+            tLayer.animationColor = animationColor.cgColor
+            tLayer.circleColor = circleColor.cgColor
+            tLayer.popupColor = popupColor
+            tLayer.popupTextColor = popupTextColor
+            tLayer.popupScale = 0
+            textStyle.alignment = NSTextAlignment.center
+            tLayer.textStyle = textStyle
 
-        backgroundColor = UIColor.clear
-        tLayer.backgroundColor = UIColor.clear.cgColor
+            backgroundColor = UIColor.clear
+            tLayer.backgroundColor = UIColor.clear.cgColor
+
+            registerForTraitChanges([UITraitDisplayScale.self]) { (view: TimeSlider, _) in
+                view.timeLayer().contentsScale = view.traitCollection.displayScale
+            }
+        }
     }
 
     override func layoutSubviews() {
@@ -99,10 +105,12 @@ class TimeSlider: UIView {
     }
 
     override func prepareForInterfaceBuilder() {
-        draggingKnob = true
-        timeLayer().popupScale = 1.0
-        timeLayer().popupValue = "12:42"
-        awakeFromNib()
+        MainActor.assumeIsolated {
+            draggingKnob = true
+            timeLayer().popupScale = 1.0
+            timeLayer().popupValue = "12:42"
+            awakeFromNib()
+        }
     }
 
     // MARK: - Touch handling
@@ -235,7 +243,7 @@ private extension TimeInterval {
     /// - Returns: A string to be read by voice over, a spelled out version of the interval with full units.
     func accessibilityValue() -> String {
         let origDate = Date()
-        let date = Date(timeInterval: self, since: origDate)
+        let date = Date(timeInterval: isFinite ? Swift.max(self, 0) : 0, since: origDate)
 
         let dateRange = origDate..<date
 

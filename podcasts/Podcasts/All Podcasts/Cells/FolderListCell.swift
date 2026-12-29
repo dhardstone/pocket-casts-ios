@@ -30,8 +30,14 @@ class FolderListCell: ThemeableCollectionCell {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        isAccessibilityElement = true
-        updateSize()
+        MainActor.assumeIsolated {
+            isAccessibilityElement = true
+            updateSize()
+
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: FolderListCell, _) in
+                view.updateSize()
+            }
+        }
     }
 
     func populateFrom(folder: Folder, badgeType: BadgeType) {
@@ -42,7 +48,7 @@ class FolderListCell: ThemeableCollectionCell {
 
         accessibilityLabel = folderPreview.accessibilityLabel
 
-        let count = DataManager.sharedManager.countOfPodcastsInFolder(folder: folder)
+        let count = DataManager.shared.countOfPodcastsInFolder(folder: folder)
         folderInfo.text = L10n.podcastCount(count)
 
         if badgeType == .allUnplayed {
@@ -51,7 +57,7 @@ class FolderListCell: ThemeableCollectionCell {
             unplayedBadge.layoutIfNeeded()
 
             unplayedBadge.showsNumber = true
-            unplayedBadge.unplayedCount = folder.cachedUnreadCount > 99 ? 99 : folder.cachedUnreadCount
+            unplayedBadge.unplayedCount = folder.cachedUnreadCount
             unplayedBadge.isHidden = folder.cachedUnreadCount == 0
         } else if badgeType == .latestEpisode {
             let metric = UIFontMetrics(forTextStyle: .largeTitle)
@@ -82,11 +88,5 @@ class FolderListCell: ThemeableCollectionCell {
                 break
         }
         unplayedBadge.layoutIfNeeded()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else { return }
-        updateSize()
     }
 }

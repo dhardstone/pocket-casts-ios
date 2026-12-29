@@ -78,12 +78,16 @@ extension WatchSyncManager: ServerSyncDelegate {
         false
     }
 
+    func isNewEpisodeNotificationsEnabled() -> Bool {
+        false
+    }
+
     func defaultPodcastGrouping() -> Int32 {
-        Settings.defaultPodcastGrouping().rawValue
+        Settings.defaultPodcastGrouping.rawValue
     }
 
     func defaultShowArchived() -> Bool {
-        Settings.showArchivedDefault()
+        Settings.showArchivedDefault
     }
 
     func uniqueAppId() -> String {
@@ -92,10 +96,6 @@ extension WatchSyncManager: ServerSyncDelegate {
 
     func appVersion() -> String {
         Settings.appVersion()
-    }
-
-    func privateUserAgent() -> String {
-        "Pocket Casts/watchOS/" + Settings.appVersion()
     }
 
     func autoDownloadLatestEpisodes(uuids: [String]) {}

@@ -6,10 +6,10 @@ import SwiftUI
 // MARK: - Features
 
 extension PaidFeature {
-    static var bookmarks: PaidFeature = .plusFeature
-    static var deselectChapters: PaidFeature = .plusFeature
-    static var slumber: PaidFeature = .plusFeature
-    static var syncedTranscripts: PaidFeature = .plusFeature
+    static let bookmarks: PaidFeature = .plusFeature
+    static let deselectChapters: PaidFeature = .plusFeature
+    static let slumber: PaidFeature = .plusFeature
+    static let syncedTranscripts: PaidFeature = .plusFeature
 }
 
 /// A `PaidFeature` represents a feature that is unlocked with a subscription tier, and is considered to be unlocked if the tier
@@ -83,13 +83,13 @@ class PaidFeature: ObservableObject {
 #if !os(watchOS) && !APPCLIP && !os(tvOS)
 extension PaidFeature {
     /// Returns the correct upgrade view controller for the feature
-    func upgradeController(source: PlusUpgradeViewSource, customTitle: String? = nil) -> UIViewController {
-        OnboardingFlow.shared.begin(flow: upgradeFlow, source: source, customTitle: customTitle)
+    func upgradeController(source: PlusUpgradeViewSource, customTitle: String? = nil, traitCollection: UITraitCollection) -> UIViewController {
+        OnboardingFlow.shared.begin(flow: upgradeFlow, source: source, customTitle: customTitle, traitCollection: traitCollection)
     }
 
     /// Presents the `upgradeController` from the given view controller
     func presentUpgradeController(from controller: UIViewController, source: PlusUpgradeViewSource, customTitle: String? = nil) {
-        controller.presentFromRootController(upgradeController(source: source, customTitle: customTitle))
+        controller.presentFromRootController(upgradeController(source: source, customTitle: customTitle, traitCollection: controller.traitCollection))
     }
 
     private var upgradeFlow: OnboardingFlow.Flow {
@@ -107,23 +107,6 @@ extension PaidFeature {
 // MARK: - Private: Feature State Helpers
 
 private extension PaidFeature {
-    /// A `PaidFeature` that is currently in early access.
-    ///
-    /// - Available to Patron users on the AppStore
-    /// - Available to Plus users during beta
-    /// - Has the `inEarlyAccess` flag set to True
-    static var inEarlyAccess: PaidFeature {
-        .init(tier: .patron, betaTier: .plus, inEarlyAccess: true)
-    }
-
-    /// A `PaidFeature` that is available to Patron subscribers.
-    ///
-    /// - Available to Patron users on the AppStore and Beta.
-    /// - The `inEarlyAccess` flag is set to False
-    static var patronFeature: PaidFeature {
-        .init(tier: .patron)
-    }
-
     /// A `PaidFeature` that is available to Plus and Patron subscribers.
     ///
     /// - Available to Plus and Patron users on the AppStore and Beta.

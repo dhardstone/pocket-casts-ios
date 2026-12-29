@@ -2,6 +2,7 @@ import Combine
 import PocketCastsDataModel
 import SwiftUI
 
+@MainActor
 class BookmarksProfileListController: ThemedHostingController<BookmarksProfileListView> {
     private let playbackManager: PlaybackManager
     private let bookmarkManager: BookmarkManager
@@ -29,6 +30,22 @@ class BookmarksProfileListController: ThemedHostingController<BookmarksProfileLi
         Analytics.track(.profileBookmarksShow)
     }
 
+    override public func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+
+        if viewModel.isMultiSelecting {
+            setEnclosingTabBarHidden(true, animated: false)
+        }
+    }
+
+    override public func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+
+        if viewModel.isMultiSelecting {
+            setEnclosingTabBarHidden(false, animated: false)
+        }
+    }
+
     @MainActor dynamic required init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
@@ -37,13 +54,12 @@ class BookmarksProfileListController: ThemedHostingController<BookmarksProfileLi
 // MARK: - BookmarkListRouter
 
 extension BookmarksProfileListController: BookmarkListRouter {
-    func bookmarkPlay(_ bookmark: Bookmark) {
-        playbackManager.playBookmark(bookmark, source: viewModel.analyticsSource)
+    func bookmarkPlay(_ bookmark: Bookmark) async throws {
+        try await playbackManager.playBookmark(bookmark, source: viewModel.analyticsSource)
     }
 
     func bookmarkEdit(_ bookmark: Bookmark) {
-        let controller = BookmarkEditTitleViewController(manager: bookmarkManager, bookmark: bookmark, state: .updating)
-        controller.source = viewModel.analyticsSource
+        let controller = BookmarkEditTitleViewController(manager: bookmarkManager, bookmark: bookmark, state: .updating, style: .themed, source: viewModel.analyticsSource)
 
         present(controller, animated: true)
     }

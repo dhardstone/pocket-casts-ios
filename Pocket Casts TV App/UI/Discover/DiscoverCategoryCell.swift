@@ -4,14 +4,13 @@ import PocketCastsServer
 import Kingfisher
 
 struct DiscoverCategoryCell: View {
-    @State var model: DiscoverCategoryModel
+    @State private var model: DiscoverCategoryModel
     let colorIndex: Int
 
     @Environment(\.isFocused) var isFocused: Bool
 
     enum Layout {
         static let imageSize = CGFloat(156)
-        static let rotationEffect = CGFloat(15)
         static let cardHeight = CGFloat(258)
         static let iconSize = CGFloat(48)
     }
@@ -31,6 +30,7 @@ struct DiscoverCategoryCell: View {
                         .resizable()
                         .tint(isFocused ? Color.pcTextPrimary : Color.pcTextSecondary)
                         .frame(width: Layout.iconSize, height: Layout.iconSize)
+                        .accessibilityHidden(true)
                 }
                 Text(model.name)
                     .font(.headline)

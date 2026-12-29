@@ -10,7 +10,9 @@ extension DownloadManager {
         func processBackgroundTaskCallback(task: WKURLSessionRefreshBackgroundTask) {
             if task.sessionIdentifier == DownloadManager.cellBackgroundSessionId {
                 // If there was a previous task for the same identifier let's set it to complete
-                pendingWatchBackgroundTask?.setTaskCompletedWithSnapshot(false)
+                if let pendingWatchBackgroundTask, pendingWatchBackgroundTask !== task {
+                    pendingWatchBackgroundTask.setTaskCompletedWithSnapshot(false)
+                }
                 pendingWatchBackgroundTask = task
             } else {
                 task.setTaskCompletedWithSnapshot(true)
@@ -26,12 +28,10 @@ extension DownloadManager {
                 // clear the task description here so that when we cancel it we don't update the episode associated with it, since we're about to resume it straight after
                 let savedTaskDescription = foregroundTask.taskDescription
                 foregroundTask.taskDescription = nil
+                let attempt = self.tracking.withLock { $0.downloadAttempts.removeValue(forKey: foregroundTask) }
 
                 // cancel the foreground task, and transfer it to the background. Try to use the resume data if some is returned so it doesn't have to start again
                 foregroundTask.cancel { data in
-                    // Transfer tracking data from foreground to background task
-                    let oldAttempt = self.downloadAttempts.removeValue(forKey: foregroundTask.taskIdentifier)
-
                     let backgroundTask: URLSessionDownloadTask
                     if let data {
                         backgroundTask = self.cellularBackgroundSession.downloadTask(withResumeData: data)
@@ -41,8 +41,8 @@ extension DownloadManager {
                     backgroundTask.taskDescription = savedTaskDescription
 
                     // Transfer the tracking data to the new task
-                    if let attempt = oldAttempt {
-                        self.downloadAttempts[backgroundTask.taskIdentifier] = attempt
+                    if let attempt {
+                        self.tracking.withLock { $0.downloadAttempts[backgroundTask] = attempt }
                     }
 
                     backgroundTask.resume()
@@ -73,7 +73,7 @@ extension DownloadManager {
         if episodeUuids.isEmpty { return }
 
         for episodeUuid in episodeUuids {
-            guard let episode = DataManager.sharedManager.findBaseEpisode(uuid: episodeUuid) else { continue }
+            guard let episode = DataManager.shared.findBaseEpisode(uuid: episodeUuid) else { continue }
 
             let downloadStatus: DownloadStatus = episode.downloaded(pathFinder: self) ? .downloaded : .notDownloaded
             dataManager.saveEpisode(downloadStatus: downloadStatus, downloadTaskId: nil, episode: episode)

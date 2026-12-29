@@ -6,7 +6,7 @@ struct PodcastDetailView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(MainTabViewModel.self) var tabRouter: MainTabViewModel
     @Environment(\.requireAccount) private var requireAccount
-    @State var model: PodcastDetailViewModel
+    @State private var model: PodcastDetailViewModel
 
     @FocusState private var focusedSection: FocusSection?
     @FocusState private var rowFocus: EpisodeRowFocus?
@@ -95,6 +95,7 @@ struct PodcastDetailView: View {
                     .foregroundColor(.pcTextSecondary)
                     .lineLimit(3)
             }
+            .accessibilityElement(children: .combine)
             HStack(spacing: 8) {
                 Button() {
                     requireAccount {
@@ -139,7 +140,7 @@ struct PodcastDetailView: View {
     @FocusState private var currentFocus: String?
 
     private func episodeRow(for episode: EpisodeRowViewModel) -> some View {
-        EpisodeRowWithActions(model: episode, focus: $rowFocus, detailsDismissed: {
+        EpisodeRowWithActions(model: episode, showEpisodeNotesImage: Settings.loadEmbeddedImages, focus: $rowFocus, detailsDismissed: {
             currentFocus = lastFocus
         })
         .focused($currentFocus, equals: episode.id)
@@ -210,11 +211,29 @@ struct PodcastDetailView: View {
 
     @ViewBuilder
     var episodeContent: some View {
-        if model.episodes.isEmpty {
+        if model.areAllEpisodesArchived {
+            allArchivedView
+        } else if model.episodes.isEmpty {
             noEpisodesView
         } else {
             episodeList
         }
+    }
+
+    var allArchivedView: some View {
+        ContentUnavailableView {
+            Label(L10n.tvPodcastDetailNoEpisodesTitle, systemImage: "info.circle")
+        } description: {
+            Text(model.allArchivedMessage)
+                .padding(24)
+        } actions: {
+            Button(L10n.tvPodcastDetailShowArchived) {
+                model.setShowArchived(true)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Lets focus move across from the podcast info buttons to the centered button.
+        .focusSection()
     }
 
     var noEpisodesView: some View {

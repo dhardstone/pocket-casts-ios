@@ -102,7 +102,6 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
     let fileUrl: URL
     var name: String
     var destinationUrl: URL!
-    var isVideo: Bool = false
     var fileSize: Int = 0 {
         didSet {
             if fileSize > 0 {
@@ -120,8 +119,8 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
             if let artworkImage = artwork {
                 fileImageView.image = artworkImage // artworkImage.kf.scaled(to: 680)
                 fileImageView.contentMode = .scaleAspectFit
-                fileImageView.backgroundColor = AppTheme.embeddedArtworkColor()
-                imageBackgroundView.backgroundColor = AppTheme.embeddedArtworkColor()
+                fileImageView.backgroundColor = AppTheme.embeddedArtworkColor
+                imageBackgroundView.backgroundColor = AppTheme.embeddedArtworkColor
                 addCustomImageButton.setTitle(L10n.fileUploadRemoveImage, for: .normal)
                 colorPickerView.reloadData()
             } else {
@@ -139,7 +138,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
             selectedColor = artwork == nil ? selectedColorIndex + 1 : selectedColorIndex
             if selectedColor > 0 {
                 fileImageView.contentMode = .scaleToFill
-                ImageManager.sharedManager.imageForUserEpisodeColor(color: selectedColor, imageView: fileImageView, size: .list, completionHandler: { found in
+                ImageManager.shared.imageForUserEpisodeColor(color: selectedColor, imageView: fileImageView, size: .list, completionHandler: { found in
                     if !found {
                         self.fileImageView.backgroundColor = AppTheme.userEpisodeColor(number: self.selectedColorIndex)
                     }
@@ -148,7 +147,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
                 if let artworkImage = artwork {
                     fileImageView.image = artworkImage.kf.scaled(to: 680)
                     fileImageView.contentMode = .scaleAspectFit
-                    imageBackgroundView.backgroundColor = AppTheme.embeddedArtworkColor()
+                    imageBackgroundView.backgroundColor = AppTheme.embeddedArtworkColor
                 }
             }
         }
@@ -170,7 +169,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
 
     required init(episode: UserEpisode) {
         uuid = episode.uuid
-        fileUrl = URL(fileURLWithPath: DownloadManager.shared.pathForEpisode(episode))
+        fileUrl = URL(fileURLWithPath: DownloadManager.shared.path(for: episode))
         episodeToEdit = episode
         name = episode.title ?? ""
         super.init(nibName: nil, bundle: nil)
@@ -196,7 +195,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
             sizeLabel.text = SizeFormatter.shared.defaultFormat(bytes: Int64(fileSize))
 
             if episode.imageColor == 0 {
-                ImageManager.sharedManager.imageForEpisode(episode, size: .list) { [weak self] image in
+                ImageManager.shared.image(for: episode, size: .list) { [weak self] image in
                     self?.artwork = image
                 }
             } else {
@@ -210,7 +209,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
             navigationItem.leftBarButtonItem = cancelButton
 
             colorPickerView.selectItem(at: IndexPath(item: selectedColorIndex, section: 0), animated: false, scrollPosition: .left)
-            view.backgroundColor = AppTheme.uploadProgressBackgroundColor()
+            view.backgroundColor = AppTheme.uploadProgressBackgroundColor
 
             nameTextfield.addTarget(self, action: #selector(textFieldDidChange(_:)), for: .editingChanged)
             setupScrollViewOffset()
@@ -228,7 +227,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
                 let cancelButton = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelTapped))
                 navigationItem.leftBarButtonItem = cancelButton
 
-                view.backgroundColor = AppTheme.uploadProgressBackgroundColor()
+                view.backgroundColor = AppTheme.uploadProgressBackgroundColor
 
                 nameTextfield.addTarget(self, action: #selector(textFieldDidChange(_:)), for: .editingChanged)
                 setupFileDetails()
@@ -258,9 +257,10 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
 
     private var avFileUtil: AVFileUtil?
     private func setupFileDetails() {
-        avFileUtil = AVFileUtil(fileURL: destinationUrl, durationHandler: { duration in
-            self.duration = duration
-        }, titleHandler: { embeddedName in
+        avFileUtil = AVFileUtil(fileURL: destinationUrl, durationHandler: { [weak self] duration in
+            self?.duration = duration
+        }, titleHandler: { [weak self] embeddedName in
+            guard let self else { return }
             if let embeddedName {
                 self.name = embeddedName
             }
@@ -268,8 +268,9 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
                 self.nameTextfield.text = self.name
                 self.nameLabel.text = self.name
             }
-        }, artworkHandler: { image in
+        }, artworkHandler: { [weak self] image in
             DispatchQueue.main.async {
+                guard let self else { return }
                 self.embeddedImage = image
                 self.artwork = image
                 self.selectedColorIndex = 0
@@ -302,7 +303,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
                 self.addCustomImageButton.setTitle(L10n.fileUploadAddImage, for: .normal)
                 self.addCustomImageButton.isEnabled = true
                 self.addCustomlock.isHidden = false
-                self.lockView.isHidden = Settings.plusInfoDismissedOnFilesAdd()
+                self.lockView.isHidden = Settings.plusInfoDismissedOnFilesAdd
 
                 if self.embeddedImage == nil {
                     self.customiseArtworkView.addGestureRecognizer(self.lockedArtworkTapGesture)
@@ -441,11 +442,11 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidStart)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidStart, object: nil)
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidEnd)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidEnd, object: nil)
         textField.resignFirstResponder()
     }
 
@@ -463,7 +464,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
     }
 
     @objc func showSubscriptionRequired() {
-        NavigationManager.sharedManager.showUpsellView(from: self, source: .files)
+        NavigationManager.shared.showUpsellView(from: self, source: .files)
     }
 }
 
@@ -472,7 +473,7 @@ class AddCustomViewController: PCViewController, UITextFieldDelegate {
 extension AddCustomViewController: PlusLockedInfoDelegate {
     func closeInfoTapped() {
         lockView.isHidden = true
-        Settings.setPlusInfoDismissedOnFilesAdd(true)
+        Settings.plusInfoDismissedOnFilesAdd = true
     }
 
     var displayingViewController: UIViewController {

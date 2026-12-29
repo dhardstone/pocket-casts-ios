@@ -3,15 +3,14 @@ import SwiftUI
 import PocketCastsServer
 import PocketCastsUtils
 
-class PlusPurchaseModel: PlusPricingInfoModel, OnboardingModel {
+@MainActor
+class PlusPurchaseModel: PlusPricingInfoModel, @MainActor OnboardingModel {
     weak var parentController: UIViewController? = nil
 
     // Keep track of our internal state, and pass this to our view
     @Published var state: PurchaseState = .ready
 
     private var purchasedProduct: IAPProductID?
-
-    var plan: Plan = .plus
 
     var customTitle: String?
 
@@ -36,14 +35,12 @@ class PlusPurchaseModel: PlusPricingInfoModel, OnboardingModel {
         }
     }
 
-    func reset() {
-        state = .ready
-    }
-
     // MARK: - Triggers the purchase process
     func purchase(product: IAPProductID) {
         guard purchaseHandler.canMakePurchases else {
-            showPurchaseDisabledAlert(product: product)
+            DispatchQueue.main.async {
+                self.showPurchaseDisabledAlert(product: product)
+            }
             return
         }
 
@@ -87,11 +84,7 @@ class PlusPurchaseModel: PlusPricingInfoModel, OnboardingModel {
         if SubscriptionHelper.activeTier == .patron {
             controller = PatronWelcomeViewModel.make(in: navigationController)
         } else {
-            if !FeatureFlag.newOnboardingAccountCreation.enabled {
-                controller = WelcomeViewModel.make(in: navigationController, displayType: .plus)
-            } else {
-                controller = nil
-            }
+            controller = nil
         }
 
         let presentNextBlock: () -> Void = {
@@ -123,30 +116,13 @@ class PlusPurchaseModel: PlusPricingInfoModel, OnboardingModel {
         case ready
         case purchasing
         case deferred
-        case successful
         case cancelled
         case failed
     }
 }
 
-extension PlusPurchaseModel {
-    static func make(in parentController: UIViewController?, plan: Plan, selectedPrice: PlanFrequency, customTitle: String? = nil) -> UIViewController {
-        let viewModel = PlusPurchaseModel()
-        viewModel.parentController = parentController
-        viewModel.plan = plan
-        viewModel.customTitle = customTitle
-
-        let backgroundColor = UIColor(hex: PlusPurchaseModal.Config.backgroundColorHex)
-        let modal = PlusPurchaseModal(coordinator: viewModel, selectedPrice: selectedPrice).setupDefaultEnvironment()
-        let controller = OnboardingModalHostingViewController(rootView: modal, backgroundColor: backgroundColor)
-        controller.viewModel = viewModel
-
-        return controller
-    }
-}
-
 private extension PlusPurchaseModel {
-    private func addPaymentObservers() {
+    nonisolated private func addPaymentObservers() {
         let notificationCenter = NotificationCenter.default
         let notifications = [
             ServerNotifications.iapPurchaseCompleted,
@@ -240,14 +216,5 @@ private extension PlusPurchaseModel {
 
     func handlePurchaseFailed(error: NSError?) {
         state = .failed
-    }
-
-    private var defaultError: NSError {
-        let userInfo = [
-            NSLocalizedDescriptionKey: "Failed to initiate purchase.",
-            NSLocalizedFailureReasonErrorKey: "Failed because the product isn't available, or the user isn't signed in"
-        ]
-
-        return NSError(domain: "com.pocketcasts.iap", code: 1, userInfo: userInfo)
     }
 }

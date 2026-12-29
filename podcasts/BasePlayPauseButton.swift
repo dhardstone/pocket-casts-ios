@@ -50,11 +50,9 @@ class BasePlayPauseButton: UIButton {
     override func awakeFromNib() {
         super.awakeFromNib()
 
-        place(animation: animationView)
-    }
-
-    func animationCenter() -> CGPoint {
-        animationView.center
+        MainActor.assumeIsolated {
+            place(animation: animationView)
+        }
     }
 
     private func animateToPlaying() {

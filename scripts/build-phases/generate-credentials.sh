@@ -11,6 +11,18 @@ LOCAL_FIREBASE_PLIST="${SRCROOT}/podcasts/Credentials/mock-GoogleService-Info.pl
 CREDS_OUTPUT_PATH=${DERIVED_PATH}/ApiCredentials.swift
 
 FIREBASE_OUTPUT_PATH=${DERIVED_PATH}/GoogleService-Info.plist
+GOOGLE_SIGN_IN_OUTPUT_PATH=${DERIVED_PATH}/GoogleSignInURLSchemes.h
+
+mkdir -p ${DERIVED_PATH}
+
+## Generate the header that Info.plist preprocessing uses to fill in the Google Sign-In URL scheme
+##
+if [ -f "$GOOGLE_SIGN_IN_SECRETS_PATH" ]; then
+    GOOGLE_SIGN_IN_URL_SCHEME=$(tr -d '[:space:]' < "$GOOGLE_SIGN_IN_SECRETS_PATH")
+    echo "#define GOOGLE_SIGN_IN_URL_SCHEMES <string>${GOOGLE_SIGN_IN_URL_SCHEME}</string>" > "${GOOGLE_SIGN_IN_OUTPUT_PATH}"
+else
+    echo "#define GOOGLE_SIGN_IN_URL_SCHEMES" > "${GOOGLE_SIGN_IN_OUTPUT_PATH}"
+fi
 
 # If the developer has a local secrets file, use it
 if [ -f "$LOCAL_SECRETS_FILE" ]; then
@@ -24,20 +36,16 @@ fi
 
 ## Validate Secrets!
 ##
-if [ ! -f $SECRETS_PATH ]; then
-    echo "error: $SECRETS_PATH not found! Please run \`bundle exec fastlane run configure_apply\`."
+if [ ! -f "$CREDENTIALS_JSON_PATH" ]; then
+    echo "error: $CREDENTIALS_JSON_PATH not found! Install a8c-secrets from https://github.com/Automattic/a8c-secrets and follow the set up instructions. If already installed, try a8c-secrets decrypt."
     exit 1
 else
-    echo ">> Loading Secrets from ${SECRETS_PATH}"
-
-    ## Generate the Derived Sources folder, if needed
-    ##
-    mkdir -p ${DERIVED_PATH}
+    echo ">> Loading Secrets from ${CREDENTIALS_JSON_PATH}"
 
     ## Generate ApiCredentials.swift
     ##
     echo ">> Generating Credentials ${CREDS_OUTPUT_PATH}"
-    ruby ${SCRIPT_PATH} -i ${CREDS_INPUT_PATH} -s ${SECRETS_PATH} > "${CREDS_OUTPUT_PATH}"
+    ruby ${SCRIPT_PATH} -i ${CREDS_INPUT_PATH} -s ${CREDENTIALS_JSON_PATH} > "${CREDS_OUTPUT_PATH}"
 
     ## Copy private GoogleService-Info.plist
     ##

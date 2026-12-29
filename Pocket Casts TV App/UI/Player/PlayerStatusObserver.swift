@@ -11,6 +11,8 @@ class PlayerStatusObserver {
     private var timeControlStatusObservation: NSKeyValueObservation?
     private var previousTimeStatus: AVPlayer.TimeControlStatus?
 
+    private var remainingEventsToSkip: UInt = 0
+
     private init() {
     }
 
@@ -31,6 +33,10 @@ class PlayerStatusObserver {
         }
     }
 
+    func skipNextEvents(_ amount: UInt) {
+        remainingEventsToSkip = amount
+    }
+
     private func updatePlayState() {
         guard let player else {
             return
@@ -48,6 +54,11 @@ class PlayerStatusObserver {
         }
         previousTimeStatus = currentTimeStatus
 
+        if remainingEventsToSkip > 0, currentTimeStatus == .playing || currentTimeStatus == .paused {
+            remainingEventsToSkip -= 1
+            return
+        }
+
         if let interval = AnalyticsPlaybackHelper.shared.timestampOfLastRemoteAction?.timeIntervalSinceNow,
              abs(interval) < 1 {
             // Do not need to track playback changes made by remote just now
@@ -59,13 +70,9 @@ class PlayerStatusObserver {
         case .playing:
             AnalyticsPlaybackHelper.shared.currentSource = .player
             AnalyticsPlaybackHelper.shared.play()
-            // this was triggered by the player UI so let's sync with playback manager
-            PlaybackManager.shared.ensureAudioSessionActivated()
         case .paused:
             AnalyticsPlaybackHelper.shared.currentSource = .player
             AnalyticsPlaybackHelper.shared.pause()
-            // this was triggered by the player UI so let's sync with playback manager
-            PlaybackManager.shared.pause(userInitiated: false)
         case .waitingToPlayAtSpecifiedRate:
             break
         @unknown default:

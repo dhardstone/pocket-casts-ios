@@ -37,7 +37,8 @@ public class PlaylistQueryBuilder {
         searchTerm: String? = nil,
         limit: Int = 0,
         shouldShowArchived: Bool = false,
-        sortType: PlaylistSort? = nil
+        sortType: PlaylistSort? = nil,
+        dataManager: DataManager = .shared
     ) -> String {
 
         let sortType = sortType?.rawValue ?? playlist.sortType
@@ -231,7 +232,7 @@ public class PlaylistQueryBuilder {
             var queryValues = [QueryResult]()
             let addedUuid = add(episodeUuidToAdd: episodeUuidToAdd)
             queryValues.append(addedUuid)
-            queryValues.append(add(smartRulesFor: playlist))
+            queryValues.append(add(smartRulesFor: playlist, dataManager: dataManager))
             var stringifiedValues = queryValues.map({$0.value}).joined(separator: " ")
             PlaylistQueryBuilder.removeEmptyFilterGroups(from: &stringifiedValues)
 
@@ -240,7 +241,8 @@ public class PlaylistQueryBuilder {
                     sortFor: sortType,
                     limit: limit,
                     values: stringifiedValues,
-                    addedUuid: addedUuid.boolValue
+                    addedUuid: addedUuid.boolValue,
+                    matchesFewEpisodes: matchesFewEpisodes(playlist)
                 )
             }
             if clause == .episodeCount || clause == .allEpisodeCount {
@@ -266,7 +268,10 @@ public class PlaylistQueryBuilder {
             queryString += " \(searchClause) (UPPER(episode.title) LIKE '%\(safeSearchTerm)%' ESCAPE '\\'"
             queryString += " OR UPPER(podcast.title) LIKE '%\(safeSearchTerm)%'  ESCAPE '\\')"
         }
-        if let sort = add(sortFor: sortType), clause != .episodeCount, clause != .allEpisodeCount {
+        if var sort = add(sortFor: sortType), clause != .episodeCount, clause != .allEpisodeCount {
+            if !playlist.manual, matchesFewEpisodes(playlist), FeatureFlag.efficientPlaylistQueries.enabled {
+                sort = sort.replacingOccurrences(of: "episode.publishedDate", with: "+episode.publishedDate")
+            }
             queryString += " \(sort) "
         }
         if limit > 0 { queryString += " LIMIT \(limit)" }
@@ -282,11 +287,17 @@ public class PlaylistQueryBuilder {
         sortFor sortType: Int32,
         limit: Int,
         values: String,
-        addedUuid: Bool
+        addedUuid: Bool,
+        matchesFewEpisodes: Bool
     ) -> String {
         let sortClause = add(sortFor: sortType) ?? ""
         var sortClauseStripped = sortClause.replacingOccurrences(of: "ORDER BY", with: "")
         sortClauseStripped = sortClauseStripped.replacingOccurrences(of: "episode.", with: "")
+
+        var limitedSortClause = sortClause
+        if matchesFewEpisodes, FeatureFlag.efficientPlaylistQueries.enabled {
+            limitedSortClause = sortClause.replacingOccurrences(of: "episode.publishedDate", with: "+episode.publishedDate")
+        }
 
         var query = """
         WITH limited_episodes AS (
@@ -300,7 +311,7 @@ public class PlaylistQueryBuilder {
                 LEFT JOIN \(DataManager.podcastTableName) podcast
                   ON episode.podcast_id = podcast.id
                 WHERE episode.archived = 0 \(values)\(addedUuid ? ")" : ")")
-                \(sortClause)
+                \(limitedSortClause)
                 LIMIT \(episodeLimit)
             )
         ),
@@ -388,7 +399,7 @@ public class PlaylistQueryBuilder {
 
         let whereTail = trimmedValues.isEmpty ? "" : " \(trimmedValues)"
 
-        return """
+        let filtered = """
         WITH filtered AS (
           SELECT episode.uuid,
                  episode.archived,
@@ -398,7 +409,18 @@ public class PlaylistQueryBuilder {
           LEFT JOIN \(DataManager.podcastTableName) podcast
             ON episode.podcast_id = podcast.id
           WHERE 1 = 1 \(whereArchived)\(whereTail)
-        ),
+        )
+        """
+
+        if FeatureFlag.efficientPlaylistQueries.enabled {
+            return """
+            \(filtered)
+            SELECT COUNT(DISTINCT +uuid) FROM filtered
+            """
+        }
+
+        return """
+        \(filtered),
         deduped AS (
           SELECT uuid
           FROM (
@@ -650,7 +672,12 @@ public class PlaylistQueryBuilder {
         }
     }
 
-    private static func add(smartRulesFor playlist: EpisodeFilter) -> QueryResult {
+    private static func matchesFewEpisodes(_ playlist: EpisodeFilter) -> Bool {
+        let excludesUnplayed = !playlist.filterUnplayed && (playlist.filterPartiallyPlayed || playlist.filterFinished)
+        return excludesUnplayed || playlist.filterStarred
+    }
+
+    private static func add(smartRulesFor playlist: EpisodeFilter, dataManager: DataManager) -> QueryResult {
         var queryString = ""
         var haveStartedWhere = false
 
@@ -692,6 +719,7 @@ public class PlaylistQueryBuilder {
 
         filterUnsubscribedPodcastsQuery(
             playlist: playlist,
+            dataManager: dataManager,
             queryString: &queryString,
             haveStartedWhere: &haveStartedWhere
         )
@@ -736,7 +764,7 @@ public class PlaylistQueryBuilder {
         queryString: inout String,
         haveStartedWhere: inout Bool
     ) {
-        if !(playlist.filterDownloaded && playlist.filterDownloading && playlist.filterNotDownloaded), playlist.filterDownloaded || playlist.filterDownloading || playlist.filterNotDownloaded {
+        if playlist.filtersByDownloadStatus {
             if haveStartedWhere { queryString += "AND " }
             queryString += "("
             if playlist.filterDownloaded {
@@ -827,10 +855,11 @@ public class PlaylistQueryBuilder {
 
     private static func filterUnsubscribedPodcastsQuery(
         playlist: EpisodeFilter,
+        dataManager: DataManager,
         queryString: inout String,
         haveStartedWhere: inout Bool
     ) {
-        let unsubscribedUuids = DataManager.sharedManager.allUnsubscribedPodcastUuids()
+        let unsubscribedUuids = dataManager.allUnsubscribedPodcastUuids()
         if !unsubscribedUuids.isEmpty {
             if haveStartedWhere { queryString += "AND " }
 
@@ -906,7 +935,7 @@ public class PlaylistQueryBuilder {
         }
 
         // Download Status
-        if !(filter.filterDownloaded && filter.filterDownloading && filter.filterNotDownloaded), filter.filterDownloaded || filter.filterDownloading || filter.filterNotDownloaded {
+        if filter.filtersByDownloadStatus {
             if haveStartedWhere { queryString += "AND " }
             queryString += "("
             if filter.filterDownloaded {
@@ -960,7 +989,7 @@ public class PlaylistQueryBuilder {
         }
 
         // filter out unsubscribed podcasts
-        let unsubscribedUuids = DataManager.sharedManager.allUnsubscribedPodcastUuids()
+        let unsubscribedUuids = DataManager.shared.allUnsubscribedPodcastUuids()
         if !unsubscribedUuids.isEmpty {
             if haveStartedWhere { queryString += "AND " }
 

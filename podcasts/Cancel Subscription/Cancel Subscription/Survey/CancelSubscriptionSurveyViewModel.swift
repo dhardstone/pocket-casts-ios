@@ -1,7 +1,8 @@
 import SwiftUI
 import PocketCastsServer
 
-class CancelSubscriptionSurveyViewModel: ObservableObject, OnboardingModel {
+@MainActor
+class CancelSubscriptionSurveyViewModel: ObservableObject, @MainActor OnboardingModel {
     enum Reason: String, CaseIterable, Identifiable {
         case betterApp = "found_better_app"
         case technical = "technical_issue"
@@ -74,7 +75,7 @@ class CancelSubscriptionSurveyViewModel: ObservableObject, OnboardingModel {
             if success {
                 Toast.show(
                     L10n.cancelSubscriptionSurveyToastSuccess,
-                    theme: ToastIconTheme(iconName: "cs-tick", iconColor: Theme.sharedTheme.primaryIcon01)
+                    theme: ToastIconTheme(iconName: "cs-tick", iconColor: Theme.shared.primaryIcon01)
                 )
                 dismiss()
             } else {
@@ -85,7 +86,7 @@ class CancelSubscriptionSurveyViewModel: ObservableObject, OnboardingModel {
                             self?.sendFeedback()
                         }
                     ],
-                    theme: ToastIconTheme(iconName: "cs-yield", iconColor: Theme.sharedTheme.support05)
+                    theme: ToastIconTheme(iconName: "cs-yield", iconColor: Theme.shared.support05)
                 )
             }
         }

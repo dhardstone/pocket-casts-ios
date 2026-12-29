@@ -4,7 +4,8 @@ import SwiftUI
 import PocketCastsDataModel
 import PocketCastsUtils
 
-class LoginCoordinator: NSObject, OnboardingModel {
+@MainActor
+class LoginCoordinator: NSObject, @MainActor OnboardingModel {
     weak var navigationController: UINavigationController? = nil
     let headerImages: [LoginHeaderImage]
     var continuePurchasing: ProductInfo? = nil
@@ -22,10 +23,10 @@ class LoginCoordinator: NSObject, OnboardingModel {
         let maxCount = bundledImages.count
         let bundledImages = bundledImages
 
-        var randomPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: true)
+        var randomPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: true)
             // Only return items we have a cached image for
             .filter {
-                ImageManager.sharedManager.hasCachedImage(for: $0.uuid, size: .grid)
+                ImageManager.shared.hasCachedImage(for: $0.uuid, size: .grid)
             }
             // Return a random-ish order
             .shuffled()
@@ -56,15 +57,9 @@ class LoginCoordinator: NSObject, OnboardingModel {
     func loginTapped() {
         socialAuthProvider = nil
         OnboardingFlow.shared.track(.setupAccountButtonTapped, properties: ["button": "sign_in"])
-        if FeatureFlag.newOnboardingAccountCreation.enabled {
-            let vc = OnboardingHostingViewController(rootView: SyncSigninView(coordinator: self, loginAgain: false, onCompleted: { self.navigationController?.presentingViewController?.dismiss(animated: true) }).environmentObject(Theme.sharedTheme))
-            vc.viewModel = self
-            navigationController?.pushViewController(vc, animated: true)
-        } else {
-            let controller = SyncSigninViewController()
-            controller.delegate = self
-            navigationController?.pushViewController(controller, animated: true)
-        }
+        let vc = OnboardingHostingViewController(rootView: SyncSigninView(coordinator: self, loginAgain: false, onCompleted: { self.navigationController?.presentingViewController?.dismiss(animated: true) }).environmentObject(Theme.shared))
+        vc.viewModel = self
+        navigationController?.pushViewController(vc, animated: true)
     }
 
     func signUpTapped() {
@@ -77,21 +72,13 @@ class LoginCoordinator: NSObject, OnboardingModel {
 
     func getStartedTapped() {
         OnboardingFlow.shared.updateAnalyticsSource(.onboardingRecommendations)
-        let hostingController: UIViewController
-        if FeatureFlag.newOnboardingRecommendationChanges.enabled {
-            let view = InterestsView(continueCallback: { categories in
-                self.interestsContinueTapped(categories: categories)
-            }) {
-                self.interestsContinueTapped(categories: nil)
-            }
-            let controller = OnboardingHostingViewController(rootView: view.setupDefaultEnvironment())
-            controller.viewModel = self
-            hostingController = controller
-        } else {
-            let controller = OnboardingHostingViewController(rootView: OnboardingRecommendationsView(coordinator: self).setupDefaultEnvironment())
-            controller.viewModel = self
-            hostingController = controller
+        let view = InterestsView(continueCallback: { categories in
+            self.interestsContinueTapped(categories: categories)
+        }) {
+            self.interestsContinueTapped(categories: nil)
         }
+        let hostingController = OnboardingHostingViewController(rootView: view.setupDefaultEnvironment())
+        hostingController.viewModel = self
 
         hostingController.navigationItem.backBarButtonItem = UIBarButtonItem(title: "", style: .plain, target: nil, action: nil)
         navigationController?.pushViewController(hostingController, animated: true)
@@ -143,7 +130,6 @@ class LoginCoordinator: NSObject, OnboardingModel {
 
 // MARK: - Social Buttons
 extension LoginCoordinator {
-    @MainActor
     func signIn(with provider: SocialAuthProvider) {
         guard let navigationController else {
             return
@@ -176,7 +162,7 @@ extension LoginCoordinator {
                 }
 
                 if FeatureFlag.endOfYear2024.enabled || FeatureFlag.endOfYear2025.enabled {
-                    NotificationCenter.postOnMainThread(notification: .userSignedIn)
+                    NotificationCenter.default.post(name: .userSignedIn, object: nil)
                 }
 
                 listenToSync()
@@ -189,25 +175,25 @@ extension LoginCoordinator {
     }
 }
 
-extension LoginCoordinator: SyncSigninDelegate, CreateAccountDelegate {
+extension LoginCoordinator: @MainActor SyncSigninDelegate, @MainActor CreateAccountDelegate {
     private func listenToSync() {
         NotificationCenter.default.addObserver(self, selector: #selector(syncCompleted), name: ServerNotifications.syncCompleted, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(syncCompleted), name: ServerNotifications.syncFailed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(syncCompleted), name: ServerNotifications.podcastRefreshFailed, object: nil)
     }
 
-    @objc private func syncCompleted() {
-         DispatchQueue.main.async {
-             self.progressAlert?.hideAlert(false)
-             self.progressAlert = nil
+    @objc nonisolated private func syncCompleted() {
+        MainActor.runOrDispatch {
+            self.progressAlert?.hideAlert(false)
+            self.progressAlert = nil
 
-             if self.newAccountCreated {
-                 self.handleAccountCreated()
-             } else {
-                 self.signingProcessCompleted()
-             }
-         }
-     }
+            if self.newAccountCreated {
+                self.handleAccountCreated()
+            } else {
+                self.signingProcessCompleted()
+            }
+        }
+    }
 
     func signingProcessCompleted() {
         // Due to connection issues this might be called even if the user didn't actually
@@ -227,7 +213,12 @@ extension LoginCoordinator: SyncSigninDelegate, CreateAccountDelegate {
     }
 
     func handleAccountCreated() {
-        Analytics.track(.userAccountCreated, properties: ["source": socialAuthProvider ?? "password"])
+        var properties: [String: Sendable] = ["source": socialAuthProvider ?? "password", "flow": OnboardingFlow.shared.currentFlow]
+        if let originSource = OnboardingFlow.shared.originSource {
+            properties["flow_source"] = originSource.rawValue
+        }
+        Analytics.track(.userAccountCreated, properties: properties)
+        OnboardingFlow.shared.markAccountCreated()
         OnboardingFlow.shared.accountCreated?(true)
         if OnboardingFlow.shared.currentFlow.shouldDismiss {
             handleDismiss()
@@ -258,39 +249,31 @@ extension LoginCoordinator: SyncSigninDelegate, CreateAccountDelegate {
         SJUIUtils.showAlert(title: L10n.accountSsoFailed, message: nil, from: navigationController)
     }
 
-    private func goToPlus(from source: PlusLandingViewModel.Source) {
+    private func goToPlus(from source: UpgradeAccountViewModel.FlowSource) {
         // Update the flow to make sure the correct analytics source is passed on
         OnboardingFlow.shared.updateAnalyticsSource(source == .login ? .login: .accountCreated)
-        if FeatureFlag.newOnboardingUpgrade.enabled {
-            let controller = UpgradeAccountViewModel.make(in: navigationController,
-                                                          flowSource: source,
-                                                          viewSource: .onboarding,
-                                                          plan: .plus,
-                                                          frequency: .yearly,
-                                                          )
-            controller.modalPresentationStyle = .fullScreen
-            navigationController?.setViewControllers([controller], animated: true)
-        } else {
-            let controller = PlusLandingViewModel.make(in: navigationController,
-                                                       from: source,
-                                                       viewSource: .onboarding,
-                                                       config: .init(continuePurchasing: continuePurchasing))
-            navigationController?.setViewControllers([controller], animated: true)
-        }
+        let controller = UpgradeAccountViewModel.make(in: navigationController,
+                                                      flowSource: source,
+                                                      viewSource: .onboarding,
+                                                      plan: .plus,
+                                                      frequency: .yearly,
+                                                      )
+        controller.modalPresentationStyle = .fullScreen
+        navigationController?.setViewControllers([controller], animated: true)
     }
 }
 
 // MARK: - Helpers
 
 extension LoginCoordinator {
-    static func make(in navigationController: UINavigationController? = nil, continuePurchasing: ProductInfo? = nil, isOnboarding: Bool = false) -> UIViewController {
+    static func make(in navigationController: UINavigationController? = nil, continuePurchasing: ProductInfo? = nil, isOnboarding: Bool = false, traitCollection: UITraitCollection) -> UIViewController {
         let coordinator = LoginCoordinator()
         coordinator.continuePurchasing = continuePurchasing
         coordinator.isOnboarding = isOnboarding
 
         let controller: UIViewController
 
-        if FeatureFlag.newOnboardingAccountCreation.enabled && isOnboarding {
+        if isOnboarding {
             let view = IntroCarouselView(coordinator: coordinator)
                 .setupDefaultEnvironment()
             let hostingController = IntroCarouselHostingController(rootView: view)
@@ -303,7 +286,7 @@ extension LoginCoordinator {
         }
 
         let navController = navigationController ?? UINavigationController(rootViewController: controller)
-        navController.modalPresentationStyle = UIDevice.current.isiPad() ? .formSheet : .fullScreen
+        navController.modalPresentationStyle = traitCollection.horizontalSizeClass == .regular && traitCollection.verticalSizeClass == .regular ? .formSheet : .fullScreen
         coordinator.navigationController = navController
 
         return (navigationController == nil) ? navController : controller

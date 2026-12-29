@@ -15,7 +15,7 @@ extension PodcastViewController {
         selectedEpisodes.map(\.episode)
     }
 
-    func multiSelectedPlayListEpisodes() -> [PlaylistEpisode]? {
+    func multiSelectedUpNextEpisodes() -> [UpNextEpisode]? {
         nil
     }
 
@@ -54,9 +54,9 @@ extension PodcastViewController {
     }
 
     @objc func selectAllTapped() {
-        if currentViewMode == .bookmarks, let vm = bookmarkViewModel {
+        if currentViewMode == .bookmarks, let viewModel = bookmarkList?.viewModel {
             // Forward select all/deselect all to bookmarks VM
-            vm.toggleSelectAll()
+            viewModel.toggleSelectAll()
             updateSelectAllBtn()
         } else {
             let shouldSelectAll = multiSelectAllBarButton?.title == L10n.selectAll
@@ -74,8 +74,8 @@ extension PodcastViewController {
     }
 
     @objc func cancelTapped() {
-        if currentViewMode == .bookmarks, let vm = bookmarkViewModel {
-            vm.toggleMultiSelection()
+        if currentViewMode == .bookmarks, let viewModel = bookmarkList?.viewModel {
+            viewModel.toggleMultiSelection()
         } else {
             isMultiSelectEnabled = false
         }
@@ -83,21 +83,22 @@ extension PodcastViewController {
 
     func updateSelectAllBtn() {
         guard let multiSelectAllBarButton else { return }
-        if currentViewMode == .bookmarks, let vm = bookmarkViewModel {
-            multiSelectAllBarButton.title = vm.hasSelectedAll ? L10n.deselectAll : L10n.selectAll
+        if currentViewMode == .bookmarks, let viewModel = bookmarkList?.viewModel {
+            multiSelectAllBarButton.title = viewModel.hasSelectedAll ? L10n.deselectAll : L10n.selectAll
         } else {
             let episodesInTable = episodeInfo[PodcastViewController.allEpisodesSection].elements.compactMap { $0 as? ListEpisode }.count
             multiSelectAllBarButton.title = MultiSelectHelper.shouldSelectAll(onCount: selectedEpisodes.count, totalCount: episodesInTable) ? L10n.selectAll : L10n.deselectAll
         }
     }
+}
 
-    func selectAllAbove(indexPath: IndexPath) {
-        guard indexPath.section == PodcastViewController.allEpisodesSection else { return }
-        episodesTable.selectAllFrom(fromIndexPath: IndexPath(row: 0, section: PodcastViewController.allEpisodesSection), toIndexPath: indexPath)
+extension PodcastViewController: MultiSelectGestureTracking {
+    func multiSelectItemID(at indexPath: IndexPath) -> String? {
+        guard currentViewMode == .episodes, indexPath.section == PodcastViewController.allEpisodesSection else { return nil }
+        return episodeAtIndexPath(indexPath)?.uuid
     }
 
-    func selectAllBelow(indexPath: IndexPath) {
-        guard indexPath.section == PodcastViewController.allEpisodesSection else { return }
-        episodesTable.selectAllBelow(fromIndexPath: indexPath)
+    func isMultiSelectItemSelected(_ uuid: String) -> Bool {
+        selectedEpisodesContains(uuid: uuid)
     }
 }

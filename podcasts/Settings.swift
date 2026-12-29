@@ -36,53 +36,73 @@ class Settings: NSObject {
 
     static let podcastLibraryGridTypeKey = "SJPodcastLibraryGridType"
     private static var cachedlibrarySortType: LibraryType?
-    class func setLibraryType(_ type: LibraryType) {
-        UserDefaults.standard.set(type.old.rawValue, forKey: Settings.podcastLibraryGridTypeKey)
-        cachedlibrarySortType = type
-    }
+    static var libraryType: LibraryType {
+        get {
+            if let type = cachedlibrarySortType {
+                return type
+            }
 
-    class func libraryType() -> LibraryType {
-        if let type = cachedlibrarySortType {
-            return type
+            let storedValue = UserDefaults.standard.integer(forKey: Settings.podcastLibraryGridTypeKey)
+            if let type = LibraryType(oldValue: storedValue) {
+                cachedlibrarySortType = type
+
+                return type
+            }
+
+            return LibraryType.threeByThree // default value
         }
-
-        let storedValue = UserDefaults.standard.integer(forKey: Settings.podcastLibraryGridTypeKey)
-        if let type = LibraryType(oldValue: storedValue) {
+        set(type) {
+            UserDefaults.standard.set(type.old.rawValue, forKey: Settings.podcastLibraryGridTypeKey)
             cachedlibrarySortType = type
-
-            return type
         }
-
-        return LibraryType.threeByThree // default value
     }
 
     // MARK: - Podcast Badge
 
     static let badgeKey = "SJBadgeType"
-    class func podcastBadgeType() -> BadgeType {
-        let storedBadgeType = UserDefaults.standard.integer(forKey: Settings.badgeKey)
+    static var podcastBadgeType: BadgeType {
+        get {
+            let storedBadgeType = UserDefaults.standard.integer(forKey: Settings.badgeKey)
 
-        if let type = BadgeType(rawValue: Int32(storedBadgeType)) {
-            return type
+            if let type = BadgeType(rawValue: Int32(storedBadgeType)) {
+                return type
+            }
+
+            return .off
         }
-
-        return .off
+        set(badgeType) {
+            UserDefaults.standard.set(badgeType.rawValue, forKey: Settings.badgeKey)
+        }
     }
 
-    class func setPodcastBadgeType(_ badgeType: BadgeType) {
-        UserDefaults.standard.set(badgeType.rawValue, forKey: Settings.badgeKey)
+    // MARK: - Played Podcasts
+
+    private static let hidePlayedPodcastsKey = "HidePlayedPodcasts"
+    static var hidePlayedPodcasts: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.hidePlayedPodcastsKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.hidePlayedPodcastsKey)
+        }
+    }
+
+    /// The podcasts to leave out of the Podcasts tab and folders, based on `hidePlayedPodcasts`.
+    static func hiddenPodcastUuids() -> Set<String> {
+        FeatureFlag.hidePlayedPodcasts.enabled && hidePlayedPodcasts ? DataManager.shared.playedPodcastUuids() : []
     }
 
     // MARK: - Up Next Auto Download
 
     private static let autoDownloadUpNext = "SJAutoDownloadUpNext"
-    class func downloadUpNextEpisodes() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.autoDownloadUpNext)
-    }
-
-    class func setDownloadUpNextEpisodes(_ download: Bool) {
-        UserDefaults.standard.set(download, forKey: Settings.autoDownloadUpNext)
-        trackValueToggled(.settingsAutoDownloadUpNextToggled, enabled: download)
+    static var downloadUpNextEpisodes: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.autoDownloadUpNext)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.autoDownloadUpNext)
+            trackValueToggled(.settingsAutoDownloadUpNextToggled, enabled: newValue)
+        }
     }
 
     // MARK: - Mobile Data
@@ -146,19 +166,14 @@ class Settings: NSObject {
     }
 
     private static let autoDownloadLimitKey = "AutoDownloadLimit"
-    class func autoDownloadLimits() -> AutoDownloadLimit {
-        AutoDownloadLimit(rawValue: UserDefaults.standard.integer(forKey: Settings.autoDownloadLimitKey)) ?? .two
-    }
-
-    class func setAutoDownloadLimits(_ limit: AutoDownloadLimit) {
-        UserDefaults.standard.set(limit.rawValue, forKey: Settings.autoDownloadLimitKey)
-        trackValueChanged(.settingsAutoDownloadLimitDownloadsChanged, value: limit.rawValue)
-    }
-
-    class func shouldDeleteWhenPlayed() -> Bool {
-        let finishedAction = UserDefaults.standard.integer(forKey: Constants.UserDefaults.episodeFinishedAction)
-
-        return finishedAction == PodcastFinishedAction.delete.rawValue
+    static var autoDownloadLimits: AutoDownloadLimit {
+        get {
+            AutoDownloadLimit(rawValue: UserDefaults.standard.integer(forKey: Settings.autoDownloadLimitKey)) ?? .two
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Settings.autoDownloadLimitKey)
+            trackValueChanged(.settingsAutoDownloadLimitDownloadsChanged, value: newValue.rawValue)
+        }
     }
 
     class func setShouldDeleteWhenPlayed(_ shouldDelete: Bool) {
@@ -170,116 +185,123 @@ class Settings: NSObject {
     // MARK: - Default Archive Hiding
 
     static let defaultArchiveBehaviour = "SJDefaultArchive"
-    class func showArchivedDefault() -> Bool {
-        UserDefaults.standard.bool(forKey: defaultArchiveBehaviour)
-    }
+    static var showArchivedDefault: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: defaultArchiveBehaviour)
+        }
+        set(showArchived) {
+            UserDefaults.standard.set(showArchived, forKey: defaultArchiveBehaviour)
 
-    class func setShowArchivedDefault(_ showArchived: Bool) {
-        UserDefaults.standard.set(showArchived, forKey: defaultArchiveBehaviour)
-
-        trackValueChanged(.settingsGeneralArchivedEpisodesChanged, value: showArchived ? "show" : "hide")
+            trackValueChanged(.settingsGeneralArchivedEpisodesChanged, value: showArchived ? "show" : "hide")
+        }
     }
 
     // MARK: - Primary Row Action
 
     static let primaryRowActionKey = "SJRowAction"
     private static var cachedPrimaryRowAction: PrimaryRowAction? // we cache this because it's used in lists
-    class func primaryRowAction() -> PrimaryRowAction {
-        if let action = cachedPrimaryRowAction { return action }
-        let storedValue = UserDefaults.standard.integer(forKey: primaryRowActionKey)
-        return PrimaryRowAction(rawValue: Int32(storedValue)) ?? .stream
-    }
+    static var primaryRowAction: PrimaryRowAction {
+        get {
+            if let action = cachedPrimaryRowAction { return action }
+            let storedValue = UserDefaults.standard.integer(forKey: primaryRowActionKey)
+            let action = PrimaryRowAction(rawValue: Int32(storedValue)) ?? .stream
+            cachedPrimaryRowAction = action
+            return action
+        }
+        set(action) {
+            UserDefaults.standard.set(
+                action.rawValue,
+                forKey: primaryRowActionKey
+            )
+            cachedPrimaryRowAction = action
 
-    class func setPrimaryRowAction(_ action: PrimaryRowAction) {
-        UserDefaults.standard.set(
-            action.rawValue,
-            forKey: primaryRowActionKey
-        )
-        cachedPrimaryRowAction = action
-
-        trackValueChanged(.settingsGeneralRowActionChanged, value: action)
+            trackValueChanged(.settingsGeneralRowActionChanged, value: action)
+        }
     }
 
     // MARK: - Podcast Sort Order
 
-    class func homeFolderSortOrder() -> LibrarySort {
-        let sortInt = ServerSettings.homeGridSortOrder()
-        if let librarySort = LibrarySort(oldValue: sortInt) {
-            return librarySort
+    static var homeFolderSortOrder: LibrarySort {
+        get {
+            let sortInt = ServerSettings.homeGridSortOrder()
+            if let librarySort = LibrarySort(oldValue: sortInt) {
+                return librarySort
+            }
+
+            return .dateAddedNewestToOldest
         }
-
-        return .dateAddedNewestToOldest
-    }
-
-    class func setHomeFolderSortOrder(order: LibrarySort) {
-        ServerSettings.setHomeGridSortOrder(order.old.rawValue, syncChange: true)
+        set(order) {
+            ServerSettings.setHomeGridSortOrder(order.old.rawValue, syncChange: true)
+        }
     }
 
     // MARK: - Podcast Grouping Default
 
     static let podcastGroupingDefaultKey = "SJDefaultPodcastGrouping"
     private static var cachedPodcastGrouping: PodcastGrouping?
-    class func defaultPodcastGrouping() -> PodcastGrouping {
-        if let grouping = cachedPodcastGrouping { return grouping }
+    static var defaultPodcastGrouping: PodcastGrouping {
+        get {
+            if let grouping = cachedPodcastGrouping { return grouping }
 
-        let storedValue = UserDefaults.standard.integer(forKey: podcastGroupingDefaultKey)
-        let defaultGrouping = PodcastGrouping(rawValue: Int32(storedValue)) ?? .none
-        cachedPodcastGrouping = defaultGrouping
+            let storedValue = UserDefaults.standard.integer(forKey: podcastGroupingDefaultKey)
+            let defaultGrouping = PodcastGrouping(rawValue: Int32(storedValue)) ?? .none
+            cachedPodcastGrouping = defaultGrouping
 
-        return defaultGrouping
-    }
+            return defaultGrouping
+        }
+        set(grouping) {
+            UserDefaults.standard.set(grouping.rawValue, forKey: podcastGroupingDefaultKey)
+            cachedPodcastGrouping = grouping
 
-    class func setDefaultPodcastGrouping(_ grouping: PodcastGrouping) {
-        UserDefaults.standard.set(grouping.rawValue, forKey: podcastGroupingDefaultKey)
-        cachedPodcastGrouping = grouping
-
-        trackValueChanged(.settingsGeneralEpisodeGroupingChanged, value: grouping)
+            trackValueChanged(.settingsGeneralEpisodeGroupingChanged, value: grouping)
+        }
     }
 
     // MARK: - Primary Up Next Swipe Action
 
     static let primaryUpNextSwipeActionKey = "SJUpNextSwipe"
     private static var cachedPrimaryUpNextSwipeAction: PrimaryUpNextSwipeAction? // we cache this because it's used in lists
-    class func primaryUpNextSwipeAction() -> PrimaryUpNextSwipeAction {
-        if let action = cachedPrimaryUpNextSwipeAction { return action }
+    static var primaryUpNextSwipeAction: PrimaryUpNextSwipeAction {
+        get {
+            if let action = cachedPrimaryUpNextSwipeAction { return action }
 
-        let storedValue = UserDefaults.standard.integer(forKey: primaryUpNextSwipeActionKey)
-        let primaryAction = PrimaryUpNextSwipeAction(rawValue: Int32(storedValue)) ?? .playNext
-        cachedPrimaryUpNextSwipeAction = primaryAction
+            let storedValue = UserDefaults.standard.integer(forKey: primaryUpNextSwipeActionKey)
+            let primaryAction = PrimaryUpNextSwipeAction(rawValue: Int32(storedValue)) ?? .playNext
+            cachedPrimaryUpNextSwipeAction = primaryAction
 
-        return primaryAction
-    }
+            return primaryAction
+        }
+        set(action) {
+            UserDefaults.standard.set(action.rawValue, forKey: primaryUpNextSwipeActionKey)
+            cachedPrimaryUpNextSwipeAction = action
 
-    class func setPrimaryUpNextSwipeAction(_ action: PrimaryUpNextSwipeAction) {
-        UserDefaults.standard.set(action.rawValue, forKey: primaryUpNextSwipeActionKey)
-        cachedPrimaryUpNextSwipeAction = action
-
-        trackValueChanged(.settingsGeneralUpNextSwipeChanged, value: action)
+            trackValueChanged(.settingsGeneralUpNextSwipeChanged, value: action)
+        }
     }
 
     // MARK: - Play Up Next On Tap
 
     static let playUpNextOnTapKey = "SJPlayUpNextOnTap"
-    class func playUpNextOnTap() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.playUpNextOnTapKey)
-    }
-
-    class func setPlayUpNextOnTap(_ isOn: Bool) {
-        UserDefaults.standard.set(isOn, forKey: Settings.playUpNextOnTapKey)
+    static var playUpNextOnTap: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.playUpNextOnTapKey)
+        }
+        set(isOn) {
+            UserDefaults.standard.set(isOn, forKey: Settings.playUpNextOnTapKey)
+        }
     }
 
     static let upNextShuffleKey = "SJUpNextShuffleKey"
+    @MainActor
     class func upNextShuffleToggle() {
-        guard FeatureFlag.upNextShuffle.enabled else { return }
-
         let isOn = upNextShuffleEnabled()
         UserDefaults.standard.set(!isOn, forKey: Settings.upNextShuffleKey)
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.upNextShuffleToggle)
+        NotificationCenter.default.post(name: Constants.Notifications.upNextShuffleToggle, object: nil)
     }
 
     class func upNextShuffleEnabled() -> Bool {
-        if !FeatureFlag.upNextShuffle.enabled || !SubscriptionHelper.hasActiveSubscription() || !SyncManager.isUserLoggedIn() {
+        if !SubscriptionHelper.hasActiveSubscription() || !SyncManager.isUserLoggedIn() {
             return false
         }
         return UserDefaults.standard.bool(forKey: Settings.upNextShuffleKey)
@@ -312,11 +334,11 @@ class Settings: NSObject {
         return discoverLayout.defaultRegionCode
     }
 
+    @MainActor
     class func setDiscoverRegion(region: String) {
         UserDefaults.standard.set(region, forKey: chartRegion)
-        UserDefaults.standard.synchronize()
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.chartRegionChanged)
+        NotificationCenter.default.post(name: Constants.Notifications.chartRegionChanged, object: nil)
 
         if FeatureFlag.enableLocalizationHeaders.enabled {
             LocalizationHelper.update(userRegion: region)
@@ -394,16 +416,17 @@ class Settings: NSObject {
     // MARK: - Sleep Time
 
     private static let customSleepTimeKey = "CustomSleepTime"
-    class func customSleepTime() -> TimeInterval {
-        let savedTime = UserDefaults.standard.double(forKey: Settings.customSleepTimeKey)
-        if savedTime < Constants.Limits.minSleepTime { return Constants.Limits.minSleepTime }
+    static var customSleepTime: TimeInterval {
+        get {
+            let savedTime = UserDefaults.standard.double(forKey: Settings.customSleepTimeKey)
+            if savedTime < Constants.Limits.minSleepTime { return Constants.Limits.minSleepTime }
 
-        return savedTime
-    }
-
-    class func setCustomSleepTime(_ time: TimeInterval) {
-        let adjustedTime = time < Constants.Limits.minSleepTime ? Constants.Limits.minSleepTime : time
-        UserDefaults.standard.set(adjustedTime, forKey: "CustomSleepTime")
+            return savedTime
+        }
+        set {
+            let adjustedTime = newValue < Constants.Limits.minSleepTime ? Constants.Limits.minSleepTime : newValue
+            UserDefaults.standard.set(adjustedTime, forKey: Settings.customSleepTimeKey)
+        }
     }
 
     static var sleepTimerNumberOfEpisodes: Int {
@@ -418,14 +441,15 @@ class Settings: NSObject {
     // MARK: - CarPlay/Lock Screen actions
 
     static let mediaSessionActionsKey = "MediaSessionActions"
-    class func extraMediaSessionActionsEnabled() -> Bool {
+    static var extraMediaSessionActionsEnabled: Bool {
         UserDefaults.standard.bool(forKey: Settings.mediaSessionActionsKey)
     }
 
-    class func setExtraMediaSessionActionsEnabled(_ enabled: Bool) {
+    @MainActor
+    static func setExtraMediaSessionActionsEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: Settings.mediaSessionActionsKey)
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.extraMediaSessionActionsChanged)
+        NotificationCenter.default.post(name: Constants.Notifications.extraMediaSessionActionsChanged, object: nil)
 
         Settings.trackValueToggled(.settingsGeneralExtraPlaybackActionsToggled, enabled: enabled)
     }
@@ -433,39 +457,42 @@ class Settings: NSObject {
     // MARK: - Legacy Bluetooth Support
 
     static let legacyBtSupportKey = "LegacyBtSupport"
-    class func legacyBluetoothModeEnabled() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.legacyBtSupportKey)
-    }
-
-    class func setLegacyBluetoothModeEnabled(_ enabled: Bool) {
-        UserDefaults.standard.set(enabled, forKey: Settings.legacyBtSupportKey)
-        Settings.trackValueToggled(.settingsGeneralLegacyBluetoothToggled, enabled: enabled)
+    static var legacyBluetoothModeEnabled: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.legacyBtSupportKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.legacyBtSupportKey)
+            Settings.trackValueToggled(.settingsGeneralLegacyBluetoothToggled, enabled: newValue)
+        }
     }
 
     // MARK: - Publish Chapter Titles
 
     static let publishChapterTitlesKey = "PublishChapterTitles"
-    class func publishChapterTitlesEnabled() -> Bool {
-        if let isEnabled = UserDefaults.standard.value(forKey: Settings.publishChapterTitlesKey) as? Bool {
-            return isEnabled
+    static var publishChapterTitlesEnabled: Bool {
+        get {
+            if let isEnabled = UserDefaults.standard.value(forKey: Settings.publishChapterTitlesKey) as? Bool {
+                return isEnabled
+            }
+
+            return true
         }
-
-        return true
-    }
-
-    class func setPublishChapterTitlesEnabled(_ enabled: Bool) {
-        UserDefaults.standard.set(enabled, forKey: Settings.publishChapterTitlesKey)
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.publishChapterTitlesKey)
+        }
     }
 
     // MARK: - User Episode Settings
 
     public static let userEpisodeSortByKey = "UserEpisodeSortBy"
-    class func userEpisodeSortBy() -> Int32 {
-        Int32(UserDefaults.standard.integer(forKey: userEpisodeSortByKey))
-    }
-
-    class func setUserEpisodeSortBy(_ value: Int32) {
-        UserDefaults.standard.set(value, forKey: userEpisodeSortByKey)
+    static var userEpisodeSortBy: Int32 {
+        get {
+            Int32(UserDefaults.standard.integer(forKey: userEpisodeSortByKey))
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: userEpisodeSortByKey)
+        }
     }
 
     private static let userEpisodeAutoUploadKey = "UserEpisodeAutoUpload"
@@ -479,23 +506,25 @@ class Settings: NSObject {
     }
 
     static let userEpisodeAutoAddToUpNextKey = "UserEpisodeAutoAddToUpNext"
-    class func userEpisodeAutoAddToUpNext() -> Bool {
-        UserDefaults.standard.bool(forKey: userEpisodeAutoAddToUpNextKey)
-    }
-
-    class func setUserEpisodeAutoAddToUpNext(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: userEpisodeAutoAddToUpNextKey)
-        trackValueToggled(.settingsFilesAutoAddUpNextToggled, enabled: value)
+    static var userEpisodeAutoAddToUpNext: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: userEpisodeAutoAddToUpNextKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: userEpisodeAutoAddToUpNextKey)
+            trackValueToggled(.settingsFilesAutoAddUpNextToggled, enabled: newValue)
+        }
     }
 
     static let userEpisodeRemoveFileAfterPlayingKey = "UserEpisodeRemoveFileAfterPlaying"
-    class func userEpisodeRemoveFileAfterPlaying() -> Bool {
-        UserDefaults.standard.bool(forKey: userEpisodeRemoveFileAfterPlayingKey)
-    }
-
-    class func setUserEpisodeRemoveFileAfterPlaying(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: userEpisodeRemoveFileAfterPlayingKey)
-        trackValueToggled(.settingsFilesDeleteLocalFileAfterPlayingToggled, enabled: value)
+    static var userEpisodeRemoveFileAfterPlaying: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: userEpisodeRemoveFileAfterPlayingKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: userEpisodeRemoveFileAfterPlayingKey)
+            trackValueToggled(.settingsFilesDeleteLocalFileAfterPlayingToggled, enabled: newValue)
+        }
     }
 
     static let userEpisodeRemoveFromCloudAfterPlayingKey = "UserEpisodeRemoveFromCloudAfterPlaying"
@@ -508,30 +537,16 @@ class Settings: NSObject {
         trackValueToggled(.settingsFilesDeleteCloudFileAfterPlayingToggled, enabled: value)
     }
 
-    // MARK: - Full Player Chapters Expanded
-
-    private static let playerChaptersExpandedKey = "PlayerChaptersExpanded"
-    class func playerChaptersExpanded() -> Bool {
-        if let expanded = UserDefaults.standard.value(forKey: playerChaptersExpandedKey) as? Bool {
-            return expanded
-        }
-
-        return true
-    }
-
-    class func setPlayerChaptersExpanded(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: playerChaptersExpandedKey)
-    }
-
     // MARK: Subscription Cancelled Acknowledgement
 
     private static let subscriptionCancelledAcknowledgedKey = "SJCancelledAcknowledged"
-    class func setSubscriptionCancelledAcknowledged(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: subscriptionCancelledAcknowledgedKey)
-    }
-
-    class func subscriptionCancelledAcknowledged() -> Bool {
-        UserDefaults.standard.bool(forKey: subscriptionCancelledAcknowledgedKey)
+    static var subscriptionCancelledAcknowledged: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: subscriptionCancelledAcknowledgedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: subscriptionCancelledAcknowledgedKey)
+        }
     }
 
     private static let subscriptionCancelledSurveyShowedKey = "SJCancelledSurveyShowed"
@@ -546,59 +561,65 @@ class Settings: NSObject {
 
     // MARK: Promotion Finished Acknowledgement
 
-    class func setPromotionFinishedAcknowledged(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Constants.UserDefaults.promotionFinishedAcknowledged)
-    }
-
-    class func promotionFinishedAcknowledged() -> Bool {
-        UserDefaults.standard.bool(forKey: Constants.UserDefaults.promotionFinishedAcknowledged)
+    static var promotionFinishedAcknowledged: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Constants.UserDefaults.promotionFinishedAcknowledged)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Constants.UserDefaults.promotionFinishedAcknowledged)
+        }
     }
 
     // MARK: Plus Info Closed
 
     private static let plusInfoFilesSettingsClosedKey = "PlusInfoClosedFileSettings"
-    class func plusInfoDismissedOnFilesSettings() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.plusInfoFilesSettingsClosedKey)
-    }
-
-    class func setPlusInfoDismissedOnFilesSettings(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Settings.plusInfoFilesSettingsClosedKey)
+    static var plusInfoDismissedOnFilesSettings: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.plusInfoFilesSettingsClosedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.plusInfoFilesSettingsClosedKey)
+        }
     }
 
     private static let plusInfoFilesAddClosedKey = "PlusInfoClosedFileAdd"
-    class func plusInfoDismissedOnFilesAdd() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.plusInfoFilesAddClosedKey)
-    }
-
-    class func setPlusInfoDismissedOnFilesAdd(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Settings.plusInfoFilesAddClosedKey)
+    static var plusInfoDismissedOnFilesAdd: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.plusInfoFilesAddClosedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.plusInfoFilesAddClosedKey)
+        }
     }
 
     private static let plusInfoAppearanceClosedKey = "PlusInfoClosedAppearance"
-    class func plusInfoDismissedOnAppearance() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.plusInfoAppearanceClosedKey)
-    }
-
-    class func setPlusInfoDismissedOnAppearance(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Settings.plusInfoAppearanceClosedKey)
+    static var plusInfoDismissedOnAppearance: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.plusInfoAppearanceClosedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.plusInfoAppearanceClosedKey)
+        }
     }
 
     private static let plusInfoWatchClosedKey = "PlusInfoClosedWatch"
-    class func plusInfoDismissedOnWatch() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.plusInfoWatchClosedKey)
-    }
-
-    class func setPlusInfoDismissedOnWatch(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Settings.plusInfoWatchClosedKey)
+    static var plusInfoDismissedOnWatch: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.plusInfoWatchClosedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.plusInfoWatchClosedKey)
+        }
     }
 
     private static let plusInfoProfileClosedKey = "PlusInfoClosedProfile"
-    class func plusInfoDismissedOnProfile() -> Bool {
-        UserDefaults.standard.bool(forKey: Settings.plusInfoProfileClosedKey)
-    }
-
-    class func setPlusInfoDismissedOnProfile(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Settings.plusInfoProfileClosedKey)
+    static var plusInfoDismissedOnProfile: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Settings.plusInfoProfileClosedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Settings.plusInfoProfileClosedKey)
+        }
     }
 
     class func uniqueAppId() -> String? {
@@ -613,12 +634,13 @@ class Settings: NSObject {
 
     private static let whatsNewLastAcknowledgedKey = "SJWhatsNewLastAcknowledged"
 
-    class func setWhatsNewLastAcknowledged(_ value: Int) {
-        UserDefaults.standard.set(value, forKey: whatsNewLastAcknowledgedKey)
-    }
-
-    class func whatsNewLastAcknowledged() -> Int {
-        UserDefaults.standard.integer(forKey: whatsNewLastAcknowledgedKey)
+    static var whatsNewLastAcknowledged: Int {
+        get {
+            UserDefaults.standard.integer(forKey: whatsNewLastAcknowledgedKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: whatsNewLastAcknowledgedKey)
+        }
     }
 
 
@@ -626,7 +648,6 @@ class Settings: NSObject {
     class var lastWhatsNewShown: String? {
         set {
             UserDefaults.standard.setValue(newValue, forKey: lastWhatsNewShownKey)
-            UserDefaults.standard.synchronize()
         }
 
         get {
@@ -634,12 +655,13 @@ class Settings: NSObject {
         }
     }
 
-    class func setShouldFollowSystemTheme(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Constants.UserDefaults.shouldFollowSystemThemeKey)
-    }
-
-    class func shouldFollowSystemTheme() -> Bool {
-        UserDefaults.standard.bool(forKey: Constants.UserDefaults.shouldFollowSystemThemeKey)
+    static var shouldFollowSystemTheme: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Constants.UserDefaults.shouldFollowSystemThemeKey)
+        }
+        set(value) {
+            UserDefaults.standard.set(value, forKey: Constants.UserDefaults.shouldFollowSystemThemeKey)
+        }
     }
 
     // MARK: Player Actions
@@ -653,11 +675,12 @@ class Settings: NSObject {
         return playerActions + defaultActions.filter { !playerActions.contains($0) }
     }
 
+    @MainActor
     class func updatePlayerActions(_ actions: [PlayerAction]) {
         let actionInts = actions.map(\.intValue)
         UserDefaults.standard.set(actionInts, forKey: Settings.playerActionsKey)
 
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.playerActionsUpdated)
+        NotificationCenter.default.post(name: Constants.Notifications.playerActionsUpdated, object: nil)
     }
 
     // MARK: Multi Select Gesture
@@ -762,44 +785,47 @@ class Settings: NSObject {
 
     // MARK: - Watch number of episodes to auto sync from the Up Next queue
 
-    class func setWatchAutoDownloadUpNextEnabled(isEnabled: Bool) {
-        UserDefaults.standard.set(isEnabled, forKey: Constants.UserDefaults.watchAutoDownloadUpNextEnabled)
+    static var watchAutoDownloadUpNextEnabled: Bool {
+        get {
+            guard let isEnabled = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDownloadUpNextEnabled) as? Bool else {
+                return false
+            }
 
-        trackValueToggled(.settingsAppleWatchAutoDownloadUpNextToggled, enabled: isEnabled)
-    }
-
-    class func watchAutoDownloadUpNextEnabled() -> Bool {
-        guard let isEnabled = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDownloadUpNextEnabled) as? Bool else {
-            return false
+            return isEnabled
         }
+        set(isEnabled) {
+            UserDefaults.standard.set(isEnabled, forKey: Constants.UserDefaults.watchAutoDownloadUpNextEnabled)
 
-        return isEnabled
-    }
-
-    class func setWatchAutoDownloadUpNextCount(numEpisodes: Int) {
-        UserDefaults.standard.set(numEpisodes, forKey: Constants.UserDefaults.watchAutoDownloadUpNextCount)
-        trackValueChanged(.settingsAppleWatchAutoDownloadEpisodesChanged, value: numEpisodes)
-    }
-
-    class func watchAutoDownloadUpNextCount() -> Int {
-        guard let numEpisodes = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDownloadUpNextCount) as? Int else {
-            return 3
+            trackValueToggled(.settingsAppleWatchAutoDownloadUpNextToggled, enabled: isEnabled)
         }
-
-        return numEpisodes
     }
 
-    class func setWatchAutoDeleteUpNext(isEnabled: Bool) {
-        UserDefaults.standard.set(isEnabled, forKey: Constants.UserDefaults.watchAutoDeleteUpNext)
-        trackValueToggled(.settingsAppleWatchAutoDownloadDeleteDownloadsToggled, enabled: isEnabled)
-    }
+    static var watchAutoDownloadUpNextCount: Int {
+        get {
+            guard let numEpisodes = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDownloadUpNextCount) as? Int else {
+                return 3
+            }
 
-    class func watchAutoDeleteUpNext() -> Bool {
-        guard let isEnabled = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDeleteUpNext) as? Bool else {
-            return true
+            return numEpisodes
         }
+        set(numEpisodes) {
+            UserDefaults.standard.set(numEpisodes, forKey: Constants.UserDefaults.watchAutoDownloadUpNextCount)
+            trackValueChanged(.settingsAppleWatchAutoDownloadEpisodesChanged, value: numEpisodes)
+        }
+    }
 
-        return isEnabled
+    static var watchAutoDeleteUpNext: Bool {
+        get {
+            guard let isEnabled = UserDefaults.standard.object(forKey: Constants.UserDefaults.watchAutoDeleteUpNext) as? Bool else {
+                return true
+            }
+
+            return isEnabled
+        }
+        set(isEnabled) {
+            UserDefaults.standard.set(isEnabled, forKey: Constants.UserDefaults.watchAutoDeleteUpNext)
+            trackValueToggled(.settingsAppleWatchAutoDownloadDeleteDownloadsToggled, enabled: isEnabled)
+        }
     }
 
     // MARK: - App Store Review Requests
@@ -966,6 +992,44 @@ class Settings: NSObject {
         }
     }
 
+    // MARK: - Audio only
+
+    /// When enabled, video episodes play as audio only. Backed by `ServerSettings` so it syncs with the server.
+    static var audioOnly: Bool {
+        set {
+            ServerSettings.setAudioOnly(newValue)
+        }
+        get {
+            ServerSettings.audioOnly()
+        }
+    }
+
+    // MARK: - Generated chapters
+
+    /// When enabled, AI-generated chapters are hidden from the player. Stored as the inverse of the positive
+    /// "Generated chapters" toggle and backed by `ServerSettings` so it syncs globally with the server.
+    static var disableAiChapters: Bool {
+        set {
+            ServerSettings.setDisableAiChapters(newValue)
+        }
+        get {
+            ServerSettings.disableAiChapters()
+        }
+    }
+
+    // MARK: - What's New
+
+    /// Whether Profile shows a dot when What's New has unread messages. Turning it off leaves the messages
+    /// unread. Backed by `ServerSettings` so it syncs globally with the server.
+    static var showWhatsNewDot: Bool {
+        set {
+            ServerSettings.setShowWhatsNewDot(newValue)
+        }
+        get {
+            ServerSettings.showWhatsNewDot()
+        }
+    }
+
     // MARK: - Sleep Timer
 
     static var autoRestartSleepTimer: Bool {
@@ -1120,17 +1184,6 @@ class Settings: NSObject {
         }
         set {
             UserDefaults.standard.setValue(newValue, forKey: Constants.UserDefaults.kidsProfile.shouldHideBanner)
-        }
-    }
-
-    // MARK: - Referrals Show Tip
-
-    static var shouldShowReferralsTip: Bool {
-        get {
-            UserDefaults.standard.value(forKey: Constants.UserDefaults.referrals.showTip) as? Bool ?? true
-        }
-        set {
-            UserDefaults.standard.setValue(newValue, forKey: Constants.UserDefaults.referrals.showTip)
         }
     }
 
@@ -1370,13 +1423,32 @@ class Settings: NSObject {
 
     // MARK: - Encourage Account Creation
 
-    static var hasShownInformationalViewModal: Bool {
+    /// Anchor for the Encourage Account Creation modal cadence; reset when shown. Not reset on
+    /// sign-out (targets any logged-out user); set once on fresh install for a full grace interval.
+    static var encourageAccountCreationReferenceDate: Date? {
         get {
-            UserDefaults.standard.value(forKey: Constants.UserDefaults.informationalModal.hasShownViewModal) as? Bool ?? false
+            UserDefaults.standard.value(forKey: Constants.UserDefaults.encourageAccountCreationReferenceDate) as? Date
         }
         set {
-            UserDefaults.standard.setValue(newValue, forKey: Constants.UserDefaults.informationalModal.hasShownViewModal)
+            UserDefaults.standard.setValue(newValue, forKey: Constants.UserDefaults.encourageAccountCreationReferenceDate)
         }
+    }
+
+    /// How long to wait between showings of the Encourage Account Creation modal (60 days).
+    static let encourageAccountCreationInterval: TimeInterval = 60.days
+
+    /// Whether to show the modal this launch: on the first eligible launch, once the interval elapses,
+    /// or when the anchor is ahead of `now` (a restored future date). Params injectable for tests.
+    static func shouldShowEncourageAccountCreationModal(
+        now: Date = Date(),
+        isEligible: Bool = FeatureFlag.encourageAccountCreation.enabled && !SyncManager.isUserLoggedIn(),
+        referenceDate: Date? = encourageAccountCreationReferenceDate,
+        interval: TimeInterval = encourageAccountCreationInterval
+    ) -> Bool {
+        guard isEligible else { return false }
+        guard let referenceDate else { return true }
+        let elapsed = now.timeIntervalSince(referenceDate)
+        return elapsed >= interval || elapsed < 0 // anchor ahead of now (clock/backup skew)
     }
 
     // MARK: - VoiceBoostN
@@ -1396,16 +1468,6 @@ class Settings: NSObject {
     }
 
     // MARK: - Database (internal)
-
-    class var upgradedIndexes: Bool {
-        set {
-            UserDefaults.standard.setValue(newValue, forKey: "upgraded_indexes_v4")
-        }
-
-        get {
-            UserDefaults.standard.bool(forKey: "upgraded_indexes_v4")
-        }
-    }
 
     class var lastAppVersionThatRunVacuum: String? {
         set {
@@ -1454,10 +1516,6 @@ class Settings: NSObject {
             RemoteConfig.remoteConfig().configValue(forKey: Constants.RemoteParams.patronCloudStorageGB).numberValue.intValue
         }
 
-        static var errorLogoutHandling: Bool {
-            return RemoteConfig.remoteConfig().configValue(forKey: Constants.RemoteParams.errorLogoutHandling).boolValue
-        }
-
     static var slumberPromoCode: String? {
         RemoteConfig.remoteConfig().configValue(forKey: Constants.RemoteParams.slumberStudiosPromoCode).stringValue
     }
@@ -1493,21 +1551,6 @@ extension L10n {
 #endif
 
 extension HeadphoneControl {
-    init(action: HeadphoneControlAction) {
-        switch action {
-        case .addBookmark:
-            self = .addBookmark
-        case .nextChapter:
-            self = .nextChapter
-        case .previousChapter:
-            self = .previousChapter
-        case .skipBack:
-            self = .skipBack
-        case .skipForward:
-            self = .skipForward
-        }
-    }
-
     var action: HeadphoneControlAction {
         switch self {
         case .addBookmark:

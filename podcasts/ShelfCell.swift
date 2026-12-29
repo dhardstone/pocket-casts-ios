@@ -21,9 +21,15 @@ class ShelfCell: UITableViewCell {
     override func awakeFromNib() {
         super.awakeFromNib()
 
-        setHighlightedState(false)
-        overrideUserInterfaceStyle = .dark
-        updateSize()
+        MainActor.assumeIsolated {
+            setHighlightedState(false)
+            overrideUserInterfaceStyle = .dark
+            updateSize()
+
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: ShelfCell, _) in
+                view.updateSize()
+            }
+        }
     }
 
     override func setSelected(_ selected: Bool, animated: Bool) {
@@ -45,24 +51,10 @@ class ShelfCell: UITableViewCell {
         }
     }
 
-    private func updateBgColor(_ color: UIColor) {
-        contentView.backgroundColor = color
-        backgroundColor = color
-        accessoryView?.backgroundColor = color
-    }
-
     override func prepareForReuse() {
         super.prepareForReuse()
 
         customViewContainer.removeAllSubviews()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 
     private func updateSize() {
@@ -71,5 +63,9 @@ class ShelfCell: UITableViewCell {
         actionIcon.updateSizeConstraints(to: iconSize)
 
         customViewContainer.updateSizeConstraints(to: iconSize)
+
+        if LiquidGlass.isEnabled {
+            separatorInset = UIEdgeInsets(top: 0, left: iconSize + 40, bottom: 0, right: 20)
+        }
     }
 }

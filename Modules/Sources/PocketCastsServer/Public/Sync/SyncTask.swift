@@ -6,9 +6,16 @@ import PocketCastsUtils
 class SyncTask: ApiBaseTask, @unchecked Sendable {
     private static let processDataLock = NSObject()
 
+    let serverPodcastManager: ServerPodcastManager
+
+    init(dataManager: DataManager = .shared, serverPodcastManager: ServerPodcastManager = .shared) {
+        self.serverPodcastManager = serverPodcastManager
+        super.init(dataManager: dataManager)
+    }
+
     lazy var importQueue: OperationQueue = {
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 5
+        queue.maxConcurrentOperationCount = 6
 
         return queue
     }()
@@ -45,7 +52,7 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
             return nil
         }
 
-        let episodesToSync = DataManager.sharedManager.unsyncedEpisodes(limit: ServerConstants.Limits.maxEpisodesToSync)
+        let episodesToSync = dataManager.unsyncedEpisodes(limit: ServerConstants.Limits.maxEpisodesToSync)
         guard let dataToSend = createIncrementalSyncData(episodesToSync: episodesToSync) else { return nil }
 
         var request = createRequest(url: url, method: "POST", token: token)
@@ -54,15 +61,20 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
         return request
     }
 
+    /// Whether the next sync is a full sync, which imports every podcast from the server
+    static func isFullSyncPending(defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: ServerConstants.UserDefaults.lastModifiedServerDate)?.isEmpty ?? true
+    }
+
     private func performSync(token: String) {
-        if let lastServerModified = UserDefaults.standard.string(forKey: ServerConstants.UserDefaults.lastModifiedServerDate), !lastServerModified.isEmpty {
+        if Self.isFullSyncPending() {
+            performFullSync(token: token)
+        } else {
             if ServerSettings.homeGridNeedsRefresh() {
                 performHomeGridRefresh()
             }
 
             performIncrementalSync(token: token)
-        } else {
-            performFullSync(token: token)
         }
     }
 
@@ -89,7 +101,7 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
                 let serverReturnsSortPosition: Bool = podcasts.compactMap { $0.sortPosition }.map { Int($0) }.reduce(0, +) > 0
 
                 for podcast in podcasts {
-                    guard let uuid = podcast.uuid, let localPodcast = DataManager.sharedManager.findPodcast(uuid: uuid) else { continue }
+                    guard let uuid = podcast.uuid, let localPodcast = self.dataManager.findPodcast(uuid: uuid) else { continue }
 
                     // If server's folderUuid is `nil` then we don't change
                     if podcast.folderUuid?.isEmpty == false {
@@ -107,7 +119,7 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
                     // mark podcast as unsynced so that if our addedDate or sortOrder was preserved that gets sent to the server
                     localPodcast.syncStatus = SyncStatus.notSynced.rawValue
 
-                    DataManager.sharedManager.save(podcast: localPodcast)
+                    self.dataManager.save(podcast: localPodcast)
                 }
             }
 
@@ -177,10 +189,7 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
             return
         }
 
-        let trace = TraceManager.shared.beginTracing(eventName: "SERVER_INCREMENTAL_SYNC")
-        defer { TraceManager.shared.endTracing(trace: trace) }
-
-        let episodesToSync = DataManager.sharedManager.unsyncedEpisodes(limit: ServerConstants.Limits.maxEpisodesToSync)
+        let episodesToSync = dataManager.unsyncedEpisodes(limit: ServerConstants.Limits.maxEpisodesToSync)
         guard let dataToSend = createIncrementalSyncData(episodesToSync: episodesToSync) else { return }
         if isCancelled {
             status = .cancelled
@@ -210,9 +219,9 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
         defer { objc_sync_exit(SyncTask.processDataLock) }
 
         do {
-            DataManager.sharedManager.markAllPodcastsSynced()
-            DataManager.sharedManager.markAllPlaylistsSynced()
-            DataManager.sharedManager.markAllFoldersSynced()
+            dataManager.markAllPodcastsSynced()
+            dataManager.markAllPlaylistsSynced()
+            dataManager.markAllFoldersSynced()
 
             Task {
                 await dataManager.bookmarks.markAllBookmarksAsSynced()
@@ -227,7 +236,6 @@ class SyncTask: ApiBaseTask, @unchecked Sendable {
             if response.lastModified > 0 {
                 UserDefaults.standard.set("\(response.lastModified)", forKey: ServerConstants.UserDefaults.lastModifiedServerDate)
             }
-            UserDefaults.standard.synchronize()
 
             return .success
         } catch {

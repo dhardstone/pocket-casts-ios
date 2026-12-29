@@ -4,6 +4,7 @@ import PocketCastsDataModel
 import SwiftUI
 
 struct PlaySourceHelper {
+    @MainActor
     static var playSourceViewModel: PlaySourceViewModel {
         SourceManager.shared.isWatch() ? WatchSourceViewModel() : PhoneSourceViewModel()
     }
@@ -14,6 +15,7 @@ enum PlaySourceError: Error {
     case wrongBaseType
 }
 
+@MainActor
 protocol PlaySourceViewModel {
     var isPlaying: Bool { get }
 
@@ -71,13 +73,11 @@ protocol PlaySourceViewModel {
     // MARK: Playlists
 
     func fetchPlaylists() -> AnyPublisher<[PlaylistRepresentable], PlaySourceError>
-    func fetchPlaylist(_ uuid: String) -> (any PlaylistRepresentable)?
     func fetchPlaylistEpisodes(_ playlist: any PlaylistRepresentable) -> AnyPublisher<[BaseEpisode], PlaySourceError>
     func episodeCount(for playlist: PlaylistRepresentable) -> Int
 
     // MARK: Up Next
 
-    var episodesInQueue: [BaseEpisode] { get }
     var episodeUuidsInQueue: [BaseEpisode] { get }
     func clearUpNext()
 

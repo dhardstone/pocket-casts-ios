@@ -5,7 +5,7 @@ import SwiftProtobuf
 
 extension SyncTask {
     func changedPodcasts() -> [Api_Record]? {
-        let podcastsToSync = DataManager.sharedManager.allUnsyncedPodcasts()
+        let podcastsToSync = dataManager.allUnsyncedPodcasts()
 
         if podcastsToSync.isEmpty { return nil }
 
@@ -80,7 +80,7 @@ extension SyncTask {
     }
 
     func changedFolders() -> [Api_Record]? {
-        let foldersToSync = DataManager.sharedManager.allUnsyncedFolders()
+        let foldersToSync = dataManager.allUnsyncedFolders()
 
         if foldersToSync.isEmpty { return nil }
 
@@ -106,7 +106,7 @@ extension SyncTask {
     }
 
     func changedPlaylists() -> [Api_Record]? {
-        let playlistsToSync = DataManager.sharedManager.allUnsyncedPlaylists()
+        let playlistsToSync = dataManager.allUnsyncedPlaylists()
 
         if playlistsToSync.isEmpty { return nil }
 
@@ -148,7 +148,7 @@ extension SyncTask {
         playlistRecord.manual.value = filter.manual
 
         if filter.manual {
-            let episodes = DataManager.sharedManager.playlistEpisodes(for: filter, sortType: .dragAndDrop)
+            let episodes = dataManager.playlistEpisodes(for: filter, sortType: .dragAndDrop)
             playlistRecord.episodes = episodes.map { episode in
                 createSyncEpisode(from: episode)
             }
@@ -197,7 +197,7 @@ extension SyncTask {
         let startSyncTime = Int64(StatsManager.shared.statsStartDate().timeIntervalSince1970)
 
         // check to see if there's actually any stats we need to sync
-        if StatsManager.shared.syncStatus() != .notSynced || (timeSavedDynamicSpeed == nil && totalSkippedTime == nil && totalSkippedTime == nil && timeSavedVariableSpeed == nil && totalListeningTime == nil) {
+        if StatsManager.shared.syncStatus() != .notSynced || (timeSavedDynamicSpeed == nil && totalSkippedTime == nil && totalIntroSkippedTime == nil && timeSavedVariableSpeed == nil && totalListeningTime == nil) {
             return nil
         }
 
@@ -249,6 +249,19 @@ private extension Api_SyncUserBookmark {
 
         self.title.value = bookmark.title
         self.titleModified = .init(date: bookmark.titleModified ?? bookmark.created)
+
+        // The passage and reference time groups only exist once their modified date is set,
+        // matching how the server only emits each group when its modified timestamp is present.
+        if let passageModified = bookmark.passageModified {
+            self.passage.value = bookmark.passage ?? ""
+            self.passageLocation.value = Int32(bookmark.passageLocation ?? 0)
+            self.passageModified = .init(date: passageModified)
+        }
+
+        if let referenceTimeModified = bookmark.referenceTimeModified {
+            self.referenceTime.value = Int32(bookmark.referenceTime ?? 0)
+            self.referenceTimeModified = .init(date: referenceTimeModified)
+        }
     }
 }
 

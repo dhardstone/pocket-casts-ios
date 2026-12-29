@@ -1,34 +1,21 @@
 import Foundation
 import PocketCastsDataModel
-import SwipeCellKit
+import SwiftUI
+import UIKit
 
-extension PodcastViewController: SwipeTableViewCellDelegate, SwipeHandler {
-    // MARK: - SwipeTableViewCellDelegate
+extension PodcastViewController: SwipeHandler {
+    // MARK: - Swipe Actions
 
-    func tableView(_ tableView: UITableView, editActionsForRowAt indexPath: IndexPath, for orientation: SwipeActionsOrientation) -> [SwipeAction]? {
+    func episodeSwipeActionsConfiguration(for edge: HorizontalEdge, at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard !isMultiSelectEnabled, indexPath.section == PodcastViewController.allEpisodesSection, let episode = episodeAtIndexPath(indexPath) else { return nil }
 
-        switch orientation {
-        case .left:
-            let actions = SwipeActionsHelper.createLeftActionsForEpisode(episode, tableView: tableView, indexPath: indexPath, swipeHandler: self)
-            return actions.swipeKitActions()
-        case .right:
-            let actions = SwipeActionsHelper.createRightActionsForEpisode(episode, tableView: tableView, indexPath: indexPath, swipeHandler: self)
-            return actions.swipeKitActions()
+        let tableView = tableView()
+        switch edge {
+        case .leading:
+            return SwipeActionsHelper.createLeftActionsForEpisode(episode, tableView: tableView, indexPath: indexPath, swipeHandler: self).swipeActions()
+        case .trailing:
+            return SwipeActionsHelper.createRightActionsForEpisode(episode, tableView: tableView, indexPath: indexPath, swipeHandler: self).swipeActions()
         }
-    }
-
-    func tableView(_ tableView: UITableView, editActionsOptionsForRowAt indexPath: IndexPath, for orientation: SwipeActionsOrientation) -> SwipeOptions {
-        var options = SwipeOptions()
-
-        switch orientation {
-        case .left:
-            options.expansionStyle = .selection
-        case .right:
-            options.expansionStyle = .destructive(automaticallyDelete: false)
-        }
-
-        return options
     }
 
     // MARK: - SwipeActionsHandler
@@ -42,12 +29,15 @@ extension PodcastViewController: SwipeTableViewCellDelegate, SwipeHandler {
     }
 
     func archivingRemovesFromList() -> Bool {
-        !(podcast?.shouldShowArchived ?? false)
+        !(podcast?.showArchived ?? false)
     }
 
-    func actionPerformed(willBeRemoved: Bool) {
+    func actionPerformed(willBeRemoved: Bool, episodeUuid: String) {
         guard let podcast else { return }
 
+        if willBeRemoved, archivingRemovesFromList() {
+            removeEpisodeRow(uuid: episodeUuid)
+        }
         loadLocalEpisodes(podcast: podcast, animated: true)
     }
 
@@ -58,12 +48,7 @@ extension PodcastViewController: SwipeTableViewCellDelegate, SwipeHandler {
     }
 
     func addToManualPlaylist(episode: Episode, at: IndexPath) {
-        NavigationManager.sharedManager.navigateTo(
-            NavigationManager.manualPlaylistsChooserKey,
-            data: [
-                NavigationManager.manualPlaylistsChooserEpisodeKey: episode
-            ]
-        )
+        NavigationManager.shared.navigateTo(.manualPlaylistsChooser(episode: episode))
     }
 
     func removeFromManualPlaylist(episode: PocketCastsDataModel.Episode, at: IndexPath) { }

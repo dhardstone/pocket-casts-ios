@@ -1,8 +1,22 @@
 import Foundation
+import PocketCastsUtils
 
 extension Episode {
-    /// MIME type advertised for HLS streams inside a feed's `alternate_enclosures`.
-    public static let hlsEnclosureType = "application/x-mpegURL"
+    /// MIME type we advertise for HLS streams we send elsewhere, e.g. to Google Cast.
+    public static let advertisedHLSMimeType = "application/x-mpegURL"
+
+    /// HLS content types we accept and play as video. Stored lowercased, so lookups must lowercase their input too.
+    public static let hlsEnclosureTypes = Set([
+        "application/x-mpegurl",
+        "application/mpegurl",
+        "application/vnd.apple.mpegurl"
+    ].map { $0.lowercased() })
+
+    /// Whether an `alternate_enclosures` type string advertises an HLS stream.
+    public static func isHLSEnclosureType(_ type: String?) -> Bool {
+        guard let type else { return false }
+        return hlsEnclosureTypes.contains(type.lowercased())
+    }
 
     /// Extracts the HLS stream URL from a feed episode's `alternate_enclosures` array, if one is present.
     ///
@@ -17,12 +31,12 @@ extension Episode {
             return nil
         }
 
-        let hlsEnclosure = alternateEnclosures.first { ($0["type"] as? String)?.caseInsensitiveCompare(hlsEnclosureType) == .orderedSame }
+        let hlsEnclosure = alternateEnclosures.first { isHLSEnclosureType($0["type"] as? String) }
         let sources = hlsEnclosure?["sources"] as? [[String: Any]]
         return sources?.first?["uri"] as? String
     }
 
-    public static func from(episodeJson: [String: Any], podcastId: Int64, podcastUuid: String, isoFormatter: ISO8601DateFormatter) -> Episode {
+    public static func from(episodeJson: [String: Any], podcastId: Int64, podcastUuid: String) -> Episode {
         let episode = Episode()
         episode.addedDate = Date()
         episode.podcast_id = podcastId
@@ -48,7 +62,7 @@ extension Episode {
             episode.duration = duration
         }
         if let publishedStr = episodeJson["published"] as? String {
-            episode.publishedDate = isoFormatter.date(from: publishedStr)
+            episode.publishedDate = ISO8601DateParser.date(from: publishedStr)
         }
         if let number = episodeJson["number"] as? Int64 {
             episode.episodeNumber = number

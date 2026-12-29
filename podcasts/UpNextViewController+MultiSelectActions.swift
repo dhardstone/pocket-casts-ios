@@ -1,6 +1,7 @@
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import UIKit
 
 extension UpNextViewController: MultiSelectActionDelegate {
     func multiSelectPresentingViewController() -> UIViewController {
@@ -8,11 +9,11 @@ extension UpNextViewController: MultiSelectActionDelegate {
     }
 
     func multiSelectedBaseEpisodes() -> [BaseEpisode] {
-        selectedPlayListEpisodes.compactMap { DataManager.sharedManager.findBaseEpisode(uuid: $0.episodeUuid) }
+        selectedUpNextEpisodes.compactMap { DataManager.shared.findBaseEpisode(uuid: $0.episodeUuid) }
     }
 
-    func multiSelectedPlayListEpisodes() -> [PlaylistEpisode]? {
-        selectedPlayListEpisodes
+    func multiSelectedUpNextEpisodes() -> [UpNextEpisode]? {
+        selectedUpNextEpisodes
     }
 
     func multiSelectActionBegan(status: String) {
@@ -32,7 +33,8 @@ extension UpNextViewController: MultiSelectActionDelegate {
     func showLongPressSelectOptions(indexPath: IndexPath) {
         longPressSelectOptions(
             for: indexPath,
-            in: upNextTable,
+            in: upNextList,
+            firstIndexPath: IndexPath(item: 0, section: indexPath.section),
             themeOverride: themeOverride
         )
     }
@@ -40,23 +42,25 @@ extension UpNextViewController: MultiSelectActionDelegate {
     // MARK: - Selected Episode
 
     func selectedEpisodesContains(uuid: String) -> Bool {
-        let selectedUuids = selectedPlayListEpisodes.map(\.episodeUuid)
+        let selectedUuids = selectedUpNextEpisodes.map(\.episodeUuid)
         return selectedUuids.contains(uuid)
     }
 
-    func selectedEpisodesContainsUserEpisode() -> Bool {
-        for episode in selectedPlayListEpisodes {
-            if episode.isUserEpisode() {
-                return true
-            }
+    func selectedEpisodesRemove(uuid: String) {
+        let selectedUuids = selectedUpNextEpisodes.map(\.episodeUuid)
+        if let currentEpisodeIndex = selectedUuids.firstIndex(of: uuid) {
+            selectedUpNextEpisodes.remove(at: currentEpisodeIndex)
         }
-        return false
+    }
+}
+
+extension UpNextViewController: MultiSelectGestureTracking {
+    func multiSelectItemID(at indexPath: IndexPath) -> String? {
+        guard tableData[safe: indexPath.section] == .upNextSection else { return nil }
+        return DataManager.shared.upNextEpisodeAt(index: indexPath.item + 1)?.episodeUuid
     }
 
-    func selectedEpisodesRemove(uuid: String) {
-        let selectedUuids = selectedPlayListEpisodes.map(\.episodeUuid)
-        if let currentEpisodeIndex = selectedUuids.firstIndex(of: uuid) {
-            selectedPlayListEpisodes.remove(at: currentEpisodeIndex)
-        }
+    func isMultiSelectItemSelected(_ uuid: String) -> Bool {
+        selectedEpisodesContains(uuid: uuid)
     }
 }

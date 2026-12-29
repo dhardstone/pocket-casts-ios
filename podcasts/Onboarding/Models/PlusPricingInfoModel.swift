@@ -30,7 +30,6 @@ class PlusPricingInfoModel: ObservableObject {
             let basePrice = purchaseHandler.getWeeklyReferencePrice(for: product)
             let price = purchaseHandler.getPriceWithFrequency(for: product) ?? ""
             let rawPrice = purchaseHandler.getPrice(for: product)
-            let weeklyPrice = purchaseHandler.getWeeklyPrice(for: product)
             let monthlyPrice = product.isYearlyProduct ? purchaseHandler.getMonthlyPrice(for: product) : nil
             var offer: ProductOfferInfo?
             if purchaseHandler.isEligibleForOffer,
@@ -39,8 +38,12 @@ class PlusPricingInfoModel: ObservableObject {
                let price = purchaseHandler.localizedOfferPrice(product),
                let offerEndDateLocalized = purchaseHandler.offerEndDateLocalized(product),
                let offerEndDate = purchaseHandler.offerEndDate(product) {
-                offer = ProductOfferInfo(type: type, duration: duration, price: price, rawPrice: rawPrice, offerEndDate: offerEndDate, offerEndDateLocalized: offerEndDateLocalized)
+                let discountPercent = purchaseHandler.getDiscountPercent(for: product, roundToNearestFive: FeatureFlag.roundDiscountPercent.enabled)
+                let spelledOutDuration = purchaseHandler.localizedOfferDurationSpelledOut(product) ?? duration
+                offer = ProductOfferInfo(type: type, duration: duration, spelledOutDuration: spelledOutDuration, price: price, rawPrice: rawPrice, offerEndDate: offerEndDate, offerEndDateLocalized: offerEndDateLocalized, discountPercent: discountPercent)
             }
+
+            let weeklyPrice = purchaseHandler.getWeeklyPrice(for: product, applyDiscount: offer?.type == .discount)
 
             let info = PlusProductPricingInfo(identifier: product,
                                               price: price,
@@ -87,28 +90,13 @@ class PlusPricingInfoModel: ObservableObject {
     struct ProductOfferInfo {
         let type: ProductOfferType
         let duration: String
+        /// The duration with the number spelled out, for example "one year"
+        let spelledOutDuration: String
         let price: String
         let rawPrice: String
         let offerEndDate: Date?
         let offerEndDateLocalized: String
-
-        var title: String {
-            switch type {
-            case .freeTrial:
-                return L10n.plusStartMyFreeTrial
-            case .discount:
-                return L10n.plusDiscountYearlyMembership
-            }
-        }
-
-        var description: String {
-            switch type {
-            case .freeTrial:
-                return L10n.plusFreeMembershipFormat(duration)
-            case .discount:
-                return L10n.plusDiscountYearlyMembership
-            }
-        }
+        let discountPercent: String
 
         var terms: String {
             switch type {
@@ -116,6 +104,15 @@ class PlusPricingInfoModel: ObservableObject {
                 return L10n.pricingTermsAfterTrialLong(duration, offerEndDateLocalized.nonBreakingSpaces())
             case .discount:
                 return L10n.pricingTermsAfterDiscount(rawPrice, duration, offerEndDateLocalized.nonBreakingSpaces())
+            }
+        }
+
+        var claimText: String {
+            switch type {
+            case .freeTrial:
+                return L10n.freeTrialStartButton
+            case .discount:
+                return L10n.discountOfferClaimButton(discountPercent)
             }
         }
     }
@@ -133,10 +130,6 @@ class PlusPricingInfoModel: ObservableObject {
 
     func product(for plan: Plan, frequency: PlanFrequency) -> PlusProductPricingInfo? {
         pricingInfo.products.first(where: { $0.identifier == (frequency == .yearly ? plan.yearly : plan.monthly) })
-    }
-
-    func product(for productID: IAPProductID) -> PlusProductPricingInfo? {
-        pricingInfo.products.first(where: { $0.identifier == productID })
     }
 }
 

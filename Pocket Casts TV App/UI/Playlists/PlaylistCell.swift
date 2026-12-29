@@ -3,8 +3,8 @@ import PocketCastsDataModel
 
 struct PlaylistCell: View {
 
-    var playlist: PlaylistItem
-    @State var model: PlaylistDetailsViewModel
+    private var playlist: PlaylistItem
+    @State private var model: PlaylistDetailsViewModel
 
     init(playlist: PlaylistItem) {
         self.playlist = playlist
@@ -39,6 +39,7 @@ struct PlaylistCell: View {
                     Spacer()
                 }
             }
+            .accessibilityElement(children: .combine)
             // In light mode, use variable for light more over artwork (except for focus state)
             .environment(\.colorScheme, colorScheme == .light ? (isFocused ? .light : .dark) : colorScheme)
 

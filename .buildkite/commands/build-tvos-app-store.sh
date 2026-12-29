@@ -2,14 +2,7 @@
 
 set -eu
 
-if "$(dirname "${BASH_SOURCE[0]}")/should-skip-job.sh" --job-type build; then
-  exit 0
-fi
-
 "$(dirname "${BASH_SOURCE[0]}")/shared_setup.sh"
-
-echo "--- :closed_lock_with_key: Installing Secrets"
-bundle exec fastlane run configure_apply
 
 echo "--- :hammer_and_wrench: Building"
 # CI-driven tvOS uploads use a low 0.x build number. App Store Connect may

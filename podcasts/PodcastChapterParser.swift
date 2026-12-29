@@ -1,20 +1,12 @@
 import AVFoundation
 import Foundation
+import MNAVChapters
 import PocketCastsServer
 import PocketCastsUtils
 import PocketCastsDataModel
+import SJUtils
 
 class PodcastChapterParser {
-    func parseLocalFile(_ path: String, episodeDuration: TimeInterval, completion: @escaping (([ChapterInfo]) -> Void)) {
-        parseChapters(url: URL(fileURLWithPath: path), episodeDuration: episodeDuration, completion: completion)
-    }
-
-    func parseRemoteFile(_ remoteUrl: String, episodeDuration: TimeInterval, completion: @escaping (([ChapterInfo]) -> Void)) {
-        guard let url = URL(string: remoteUrl) else { return }
-
-        parseChapters(url: url, episodeDuration: episodeDuration, completion: completion)
-    }
-
     func parseLocalFile(_ path: String, episodeDuration: TimeInterval) async -> [ChapterInfo] {
         await withCheckedContinuation { continuation in
             parseChapters(url: URL(fileURLWithPath: path), episodeDuration: episodeDuration) {

@@ -1,23 +1,24 @@
 
 import UIKit
 
-protocol AutoScrollCollectionViewDelegate: UICollectionView {
-    var timer: Timer? { get set }
-    func initializeAutoScrollTimer()
-    func scrolltoNextItem()
-    func stopAutoScrollTimer()
-}
-
-class ThemeableCollectionView: UICollectionView, AutoScrollCollectionViewDelegate {
+class ThemeableCollectionView: UICollectionView {
     var style: ThemeStyle = .primaryUi04 {
         didSet {
             updateColor()
         }
     }
 
+    var themeOverride: Theme.ThemeType? {
+        didSet {
+            updateColor()
+        }
+    }
+
     override func awakeFromNib() {
-        NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
-        updateColor()
+        MainActor.assumeIsolated {
+            NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Constants.Notifications.themeChanged, object: nil)
+            updateColor()
+        }
     }
 
     deinit {
@@ -29,12 +30,16 @@ class ThemeableCollectionView: UICollectionView, AutoScrollCollectionViewDelegat
     }
 
     private func updateColor() {
-        backgroundColor = AppTheme.colorForStyle(style)
-        indicatorStyle = AppTheme.indicatorStyle()
+        backgroundColor = AppTheme.colorForStyle(style, themeOverride: themeOverride)
+        indicatorStyle = AppTheme.indicatorStyle(for: themeOverride)
     }
 
    // MARK: - Auto scroll handling
     var timer: Timer?
+
+    private var isAutoScrollAllowed: Bool {
+        !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning
+    }
 
     func initializeAutoScrollTimer() {
         timer?.invalidate()
@@ -42,7 +47,9 @@ class ThemeableCollectionView: UICollectionView, AutoScrollCollectionViewDelegat
     }
 
     @objc func scrolltoNextItem() {
-        let nextIndex = (indexPathsForVisibleItems.last?.item ?? 0) + 1
+        guard isAutoScrollAllowed, bounds.width > 0 else { return }
+
+        let nextIndex = Int(round(contentOffset.x / bounds.width)) + 1
         let indexPath = IndexPath(item: nextIndex, section: 0)
         if nextIndex < numberOfItems(inSection: 0) {
             scrollToItem(at: indexPath, at: .left, animated: true)

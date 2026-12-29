@@ -32,12 +32,6 @@ class PCViewController: SimpleNotificationsViewController {
         refreshRightButtons(animated: animated)
     }
 
-    /// Replaces `extraRightButtons`, optionally cross-fading the change via the navigation bar.
-    func setExtraRightButtons(_ buttons: [UIBarButtonItem], animated: Bool) {
-        _extraRightButtons = buttons
-        refreshRightButtons(animated: animated)
-    }
-
     var useTransparentNavigationBarAppearance = false {
         didSet {
             setupNavBar(animated: false)
@@ -50,6 +44,16 @@ class PCViewController: SimpleNotificationsViewController {
 
     private var isNavBarScrolled = false
 
+    private var hidesEnclosingTabBar = false
+
+    /// Hides the tab bar and the mini player, e.g. during multi-select. Both are shared with
+    /// other screens, so they're only kept hidden while this screen is on screen.
+    func setHidesEnclosingTabBar(_ hides: Bool, animated: Bool) {
+        guard hides != hidesEnclosingTabBar else { return }
+        hidesEnclosingTabBar = hides
+        setEnclosingTabBarHidden(hides, animated: animated)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -61,11 +65,15 @@ class PCViewController: SimpleNotificationsViewController {
         if supportsGoogleCast {
             let castButton = PCGoogleCastButton(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
             castButton.addTarget(self, action: #selector(castButtonTapped), for: .touchUpInside)
-            if useTransparentNavigationBarAppearance {
-                if !LiquidGlass.isEnabled {
-                    FakeNavBarButton.applyStyle(to: castButton)
-                }
-                // On Liquid Glass, the bar's default tint already gives the cast button proper contrast.
+            if LiquidGlass.isEnabled {
+                castButton.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    castButton.widthAnchor.constraint(equalToConstant: 38),
+                    castButton.heightAnchor.constraint(equalToConstant: 36)
+                ])
+                castButton.tintColor = .label
+            } else if useTransparentNavigationBarAppearance {
+                FakeNavBarButton.applyStyle(to: castButton)
             } else {
                 castButton.tintColor = navIconsColor ?? AppTheme.navBarIconsColor()
             }
@@ -105,6 +113,10 @@ class PCViewController: SimpleNotificationsViewController {
             setTransparentNavBarScrolled(isNavBarScrolled)
         }
         refreshRightButtons()
+
+        if hidesEnclosingTabBar {
+            setEnclosingTabBarHidden(true, animated: false)
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -123,6 +135,10 @@ class PCViewController: SimpleNotificationsViewController {
         if customRightBtn != nil || supportsGoogleCast {
             navigationItem.rightBarButtonItems = nil
             navigationItem.rightBarButtonItem = nil
+        }
+
+        if hidesEnclosingTabBar {
+            setEnclosingTabBarHidden(false, animated: false)
         }
     }
 

@@ -20,7 +20,7 @@ class CategoryPodcastsViewController: PCViewController, UITableViewDelegate, UIT
 
     weak var delegate: DiscoverDelegate?
 
-    fileprivate var item: DiscoverItem?
+    var serverHandler: DiscoverServerHandling = DiscoverServerHandler.shared
 
     fileprivate var category: DiscoverCategory? {
         didSet {
@@ -116,7 +116,7 @@ class CategoryPodcastsViewController: PCViewController, UITableViewDelegate, UIT
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
         if showPromotion(), indexPath.row == CategoryPodcastsViewController.promotionRow {
-            return UIScreen.main.bounds.width > 360 ? 130 : 150
+            return tableView.bounds.width > 360 ? 130 : 150
         }
         return 65
     }
@@ -130,7 +130,7 @@ class CategoryPodcastsViewController: PCViewController, UITableViewDelegate, UIT
         noNetworkView.isHidden = true
         loadingIndicator.startAnimating()
 
-        DiscoverServerHandler.shared.discoverCategoryDetails(source: source, authenticated: nil, completion: { [weak self] categoryDetails in
+        serverHandler.discoverCategoryDetails(source: source, authenticated: nil, completion: { [weak self] categoryDetails in
             DispatchQueue.main.async {
                 guard let strongSelf = self, let podcasts = categoryDetails?.podcasts else {
                     return
@@ -141,20 +141,12 @@ class CategoryPodcastsViewController: PCViewController, UITableViewDelegate, UIT
                 strongSelf.promotion = categoryDetails?.promotion
                 strongSelf.podcastsTable.reloadData()
 
-                if let item = strongSelf.item {
-                    strongSelf.delegate?.invalidate(item: item)
-                }
-
                 if let promotionUuid = categoryDetails?.promotion?.promotion_uuid {
                     let categoryId = strongSelf.category?.id.map(String.init)
                     AnalyticsHelper.listImpression(listId: promotionUuid, category: categoryId)
                 }
             }
         })
-    }
-
-    private func handleLoadFailed() {
-        noNetworkView.isHidden = false
     }
 
     func registerDiscoverDelegate(_ delegate: DiscoverDelegate) {
@@ -179,7 +171,6 @@ class CategoryPodcastsViewController: PCViewController, UITableViewDelegate, UIT
 
 extension CategoryPodcastsViewController: DiscoverSummaryProtocol {
     func populateFrom(item: PocketCastsServer.DiscoverItem, region: String?, category: PocketCastsServer.DiscoverCategory?) {
-        self.item = item
         if let category {
             self.category = category
         }
@@ -193,3 +184,39 @@ extension CategoryPodcastsViewController: DiscoverSummaryProtocol {
         loadPodcasts()
     }
 }
+
+#if DEBUG
+
+import SwiftUI
+
+#Preview("Category podcasts") {
+    let section = CategoryPodcastsViewController(region: "us")
+    section.serverHandler = PreviewDiscoverServerHandler(
+        categoryDetails: DiscoverPreviewData.categoryDetails(title: "Technology", podcasts: DiscoverPreviewData.podcasts(12))
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(.categoryPodcasts, title: "Technology"),
+        category: DiscoverPreviewData.categories()[11],
+        height: 700
+    )
+}
+
+#Preview("Category podcasts · promoted") {
+    let section = CategoryPodcastsViewController(region: "us")
+    section.serverHandler = PreviewDiscoverServerHandler(
+        categoryDetails: DiscoverPreviewData.categoryDetails(
+            title: "Technology",
+            podcasts: DiscoverPreviewData.podcasts(12),
+            promotion: (title: "Hard Fork", description: "Two friends try to make sense of the week in tech.")
+        )
+    )
+    return DiscoverSectionPreview(
+        section: section,
+        item: DiscoverPreviewData.item(.categoryPodcasts, title: "Technology"),
+        category: DiscoverPreviewData.categories()[11],
+        height: 700
+    )
+}
+
+#endif

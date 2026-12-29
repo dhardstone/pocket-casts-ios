@@ -1,5 +1,6 @@
 import Foundation
 import PocketCastsUtils
+import UIKit
 
 extension MainTabBarController {
     func setupKeyboardShortcuts() {
@@ -45,7 +46,7 @@ extension MainTabBarController {
     }
 
     @objc func handleSearch() {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.searchRequested, object: nil)
+        NotificationCenter.default.post(name: Constants.Notifications.searchRequested, object: nil)
     }
 
     @objc func handlePlayPauseKey() {
@@ -89,11 +90,11 @@ extension MainTabBarController {
     }
 
     @objc private func handleOpenPlayer() {
-        NavigationManager.sharedManager.miniPlayer?.openFullScreenPlayer()
+        NavigationManager.shared.miniPlayer?.openFullScreenPlayer()
     }
 
     @objc private func handleClosePlayer() {
-        NavigationManager.sharedManager.miniPlayer?.closeFullScreenPlayer()
+        NavigationManager.shared.miniPlayer?.closeFullScreenPlayer()
     }
 
     @objc func textEditingDidStart() {

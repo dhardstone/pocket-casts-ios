@@ -1,22 +1,7 @@
 import Foundation
 
-public enum UploadedSort: Int32, CaseIterable, Codable {
+public enum UploadedSort: Int32, CaseIterable, Codable, Sendable {
     case newestToOldest = 0, oldestToNewest = 1, titleAtoZ = 2, titleZtoA = 3, shortestToLongest = 4, longestToShortest = 5
-
-    public enum Old: Int {
-        case newestToOldest = 0, oldestToNewest = 1, titleAtoZ = 2
-    }
-
-    public init(old: Old) {
-        switch old {
-        case .newestToOldest:
-            self = .newestToOldest
-        case .oldestToNewest:
-            self = .oldestToNewest
-        case .titleAtoZ:
-            self = .titleAtoZ
-        }
-    }
 }
 
 public enum AutoDownloadStatus: Int32 {
@@ -43,7 +28,7 @@ public enum PlayingStatus: Int32 {
     case notPlayed = 1, inProgress = 2, completed = 3, old = 4
 }
 
-public enum UploadStatus: Int32 {
+public enum UploadStatus: Int32, Sendable {
     case notUploaded = 1, queued = 2, uploading = 3, uploadFailed = 4, uploaded = 5, waitingForWifi = 6, missing = 7, deleteFromCloudPending = 8, deleteFromCloudAndLocalPending = 9
 }
 
@@ -79,7 +64,7 @@ public struct EpisodeBasicData {
     public var deselectedChapters: String?
 }
 
-public enum LibrarySort: Int32, CaseIterable, Codable {
+public enum LibrarySort: Int32, CaseIterable, Codable, Sendable {
     case dateAddedNewestToOldest = 0, titleAtoZ = 1, episodeDateNewestToOldest = 2, custom = 3, recentlyPlayed = 4
 }
 
@@ -91,7 +76,7 @@ public enum BadgeType: Int32, Codable {
     case off = 0, latestEpisode, allUnplayed
 }
 
-public enum PodcastEpisodeSortOrder: Int32, Codable, CaseIterable {
+public enum PodcastEpisodeSortOrder: Int32, Codable, CaseIterable, Sendable {
     case titleAtoZ
     case titleZtoA
     case oldestToNewest
@@ -179,23 +164,6 @@ public enum AutoArchiveAfterTime: TimeInterval {
 }
 
 extension AutoArchiveAfterPlayed {
-    public init?(time: AutoArchiveAfterTime) {
-        switch time {
-        case .never:
-            self = .never
-        case .afterPlaying:
-            self = .afterPlaying
-        case .after1Day:
-            self = .after24Hours
-        case .after2Days:
-            self = .after2Days
-        case .after1Week:
-            self = .after1Week
-        case .after2Weeks, .after30Days, .after90Days:
-            return nil
-        }
-    }
-
     public var time: AutoArchiveAfterTime {
         switch self {
             case .never:
@@ -213,27 +181,6 @@ extension AutoArchiveAfterPlayed {
 }
 
 extension AutoArchiveAfterInactive {
-    public init?(time: AutoArchiveAfterTime) {
-        switch time {
-        case .never:
-            self = .never
-        case .after1Day:
-            self = .after24Hours
-        case .after2Days:
-            self = .after2Days
-        case .after1Week:
-            self = .after1Week
-        case .after2Weeks:
-            self = .after2Weeks
-        case .after30Days:
-            self = .after30Days
-        case .after90Days:
-            self = .after3Months
-        case .afterPlaying:
-            return nil
-        }
-    }
-
     public var time: AutoArchiveAfterTime {
         switch self {
             case .never:

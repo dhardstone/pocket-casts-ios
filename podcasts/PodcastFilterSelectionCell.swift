@@ -24,6 +24,7 @@ class PodcastFilterSelectionCell: ThemeableCell {
     @IBOutlet var podcastTitle: UILabel! {
         didSet {
             podcastTitle.font = UIFont.font(ofSize: 16, weight: .medium, scalingWith: .callout)
+            podcastTitle.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -31,6 +32,7 @@ class PodcastFilterSelectionCell: ThemeableCell {
         didSet {
             podcastAuthor.style = .primaryText02
             podcastAuthor.font = UIFont.font(ofSize: 14, weight: .regular, scalingWith: .subheadline)
+            podcastAuthor.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -39,11 +41,18 @@ class PodcastFilterSelectionCell: ThemeableCell {
     @IBOutlet var selectedImageView: UIImageView!
     override func awakeFromNib() {
         super.awakeFromNib()
-        let tickImage = UIImage(named: "tick")
-        tickImageView.image = tickImage
-        tickImageView.tintColor = ThemeColor.primaryInteractive02()
-        style = .primaryUi01
-        updateSize()
+
+        MainActor.assumeIsolated {
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: PodcastFilterSelectionCell, _) in
+                view.updateSize()
+            }
+
+            let tickImage = UIImage(named: "tick")
+            tickImageView.image = tickImage
+            tickImageView.tintColor = ThemeColor.primaryInteractive02()
+            style = .primaryUi01
+            updateSize()
+        }
     }
 
     override func setSelected(_ selected: Bool, animated: Bool) {
@@ -59,7 +68,7 @@ class PodcastFilterSelectionCell: ThemeableCell {
         podcastAuthor.text = podcast.author
         podcastAuthor.setLetterSpacing(-0.2)
 
-        ImageManager.sharedManager.loadImage(podcastUuid: podcast.uuid, imageView: podcastImage, size: .list, showPlaceHolder: true)
+        ImageManager.shared.loadImage(podcastUuid: podcast.uuid, imageView: podcastImage, size: .list, showPlaceHolder: true)
     }
 
     func setTintColor(color: UIColor) {
@@ -69,7 +78,7 @@ class PodcastFilterSelectionCell: ThemeableCell {
     override func prepareForReuse() {
         super.prepareForReuse()
 
-        ImageManager.sharedManager.cancelLoad(podcastImage)
+        ImageManager.shared.cancelLoad(podcastImage)
         setSelected(false, animated: false)
     }
 
@@ -80,22 +89,14 @@ class PodcastFilterSelectionCell: ThemeableCell {
 
     // MARK: - Dynamic Type Updates
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
-    }
-
     private func updateSize() {
         let metric = UIFontMetrics(forTextStyle: .largeTitle)
 
-        let iconSize = max(24, metric.scaledValue(for: 24))
+        let iconSize = max(24, metric.scaledValue(for: 24, compatibleWith: traitCollection))
 
         selectedImageView.updateSizeConstraints(to: iconSize)
 
-        let imageSize = max(52, metric.scaledValue(for: 52))
+        let imageSize = max(52, metric.scaledValue(for: 52, compatibleWith: traitCollection))
         podcastImage?.updateSizeConstraints(to: imageSize)
 
         podcastTitle.updateNumberOfLines(regular: 1, accessibility: 3)

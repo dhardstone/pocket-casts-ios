@@ -7,7 +7,7 @@ import UIKit
 extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        if section == 0, FeatureFlag.newOnboardingUpgrade.enabled {
+        if section == 0 {
             return 1
         }
         return UITableView.automaticDimension
@@ -71,22 +71,6 @@ extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
 
             return cell
 
-
-        case .supporterContributions:
-            let cell = tableView.dequeueReusableCell(withIdentifier: AccountViewController.actionCellId, for: indexPath) as! AccountActionCell
-            cell.cellLabel.text = L10n.supporterContributions
-            cell.cellImage.image = UIImage(named: "account-heart")
-            cell.iconStyle = .primaryInteractive01
-
-            let activeSubscriptionsCount = SubscriptionHelper.numActiveSubscriptionBundles()
-            if activeSubscriptionsCount > 0 {
-                cell.counterView.isHidden = false
-                cell.counterLabel.text = "\(activeSubscriptionsCount)"
-            } else {
-                cell.counterView.isHidden = true
-            }
-            cell.showsDisclosureIndicator = true
-            return cell
         case .changeAvatar:
             let cell = tableView.dequeueReusableCell(withIdentifier: AccountViewController.actionCellId, for: indexPath) as! AccountActionCell
             cell.cellLabel.text = L10n.settingsChangeAvatar
@@ -178,11 +162,8 @@ extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
         case .upgradeView:
             break
         case .upgradeAccount:
-                let controller = OnboardingFlow.shared.begin(flow: .patronAccountUpgrade, in: self, source: .account)
+                let controller = OnboardingFlow.shared.begin(flow: .patronAccountUpgrade, in: self, source: .account, traitCollection: traitCollection)
             navigationController?.present(controller, animated: true)
-        case .supporterContributions:
-            let supporterVC = SupporterContributionsViewController()
-            navigationController?.pushViewController(supporterVC, animated: true)
         case .changeAvatar:
             guard let email = headerViewModel.profile.email,
                   let safariViewController = GravatarSafariViewController(destination: .avatarUpdate(email: email)) else { return }
@@ -192,10 +173,10 @@ extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
         case .changeEmail:
             let changeEmailVC = ChangeEmailViewController()
             changeEmailVC.delegate = self
-            present(SJUIUtils.popupNavController(for: changeEmailVC), animated: true, completion: nil)
+            presentForm(changeEmailVC)
         case .changePassword:
             let changePasswordVC = ChangePasswordViewController()
-            present(SJUIUtils.popupNavController(for: changePasswordVC), animated: true, completion: nil)
+            presentForm(changePasswordVC)
         case .newsletter:
             break
         case .logout:
@@ -212,17 +193,25 @@ extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
             present(controller, animated: true, completion: nil)
             Analytics.track(.accountDetailsCancelTapped)
         case .privacyPolicy:
-            NavigationManager.sharedManager.navigateTo(NavigationManager.showPrivacyPolicyPageKey, data: nil)
+            NavigationManager.shared.navigateTo(.showPrivacyPolicyPage)
             Analytics.track(.accountDetailsShowPrivacyPolicy)
         case .termsOfUse:
-            NavigationManager.sharedManager.navigateTo(NavigationManager.showTermsOfUsePageKey, data: nil)
+            NavigationManager.shared.navigateTo(.showTermsOfUsePage)
             Analytics.track(.accountDetailsShowTOS)
         }
         tableView.deselectRow(at: indexPath, animated: false)
     }
 
+    private func presentForm(_ controller: UIViewController) {
+        let navController = SJUIUtils.popupNavController(for: controller)
+        if traitCollection.horizontalSizeClass == .regular, traitCollection.verticalSizeClass == .regular {
+            navController.modalPresentationStyle = .formSheet
+        }
+        present(navController, animated: true)
+    }
+
     private func showSignOutWarning() {
-        let numSubscriptionPodcasts = DataManager.sharedManager.allPaidPodcasts().count
+        let numSubscriptionPodcasts = DataManager.shared.allPaidPodcasts().count
         let message: String
         if numSubscriptionPodcasts > 0 {
             message = L10n.accountSignOutSupporterPrompt(numSubscriptionPodcasts.localized()) + "\n\n" + L10n.accountSignOutSupporterSubtitle
@@ -279,9 +268,9 @@ extension AccountViewController: UITableViewDataSource, UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        if section == 0, FeatureFlag.newOnboardingUpgrade.enabled {
+        if section == 0 {
             let view = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 2))
-            view.backgroundColor = AppTheme.colorForStyle(.primaryUi03, themeOverride: nil)
+            view.backgroundColor = .clear
             return view
         }
         return nil

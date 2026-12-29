@@ -39,21 +39,4 @@ public class PodcastHeader {
     public init(uuid: String) {
         self.uuid = uuid
     }
-
-    public func iTunesOnly() -> Bool {
-        uuid == nil && itunesId != nil
-    }
-
-    public func toDiscoverPodcast() -> DiscoverPodcast {
-        var discoverPodcast = DiscoverPodcast()
-        discoverPodcast.author = author
-        discoverPodcast.shortDescription = headerDescription
-        discoverPodcast.title = title
-        discoverPodcast.uuid = uuid
-        if let iTunesId = itunesId?.intValue {
-            discoverPodcast.iTunesId = "\(iTunesId)"
-        }
-
-        return discoverPodcast
-    }
 }

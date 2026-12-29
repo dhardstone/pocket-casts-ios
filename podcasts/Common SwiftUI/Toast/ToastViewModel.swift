@@ -1,5 +1,6 @@
 import Foundation
 
+@MainActor
 protocol ToastDelegate: AnyObject {
     /// Called after the toast has been visibly dismissed.
     func toastDismissed()
@@ -10,31 +11,34 @@ enum ToastViewDismissPolicy {
     case interval(TimeInterval)
 }
 
+@MainActor
 class ToastViewModel: ObservableObject {
     weak var coordinator: ToastDelegate?
 
     private var frame: CGRect? = nil
-    private var autoDismissTimer: Timer? = nil
+    private var autoDismissTask: Task<Void, Never>?
 
     let title: String
     let actions: [Toast.Action]
     let dismissPolicy: ToastViewDismissPolicy
     let aboveMiniPlayer: Bool
+    /// Distance from the bottom of the window that the toast should stay clear of
+    let bottomInset: CGFloat
 
     deinit {
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
+        autoDismissTask?.cancel()
     }
 
     /// When this is true the view should animate out and call `didDismiss`
     @Published var didAutoDismiss = false
 
-    init(coordinator: ToastDelegate, title: String, actions: [Toast.Action]?, dismissPolicy: ToastViewDismissPolicy, aboveMiniPlayer: Bool = false) {
+    init(coordinator: ToastDelegate, title: String, actions: [Toast.Action]?, dismissPolicy: ToastViewDismissPolicy, aboveMiniPlayer: Bool = false, bottomInset: CGFloat = 0) {
         self.coordinator = coordinator
         self.title = title
         self.actions = actions ?? []
         self.dismissPolicy = dismissPolicy
         self.aboveMiniPlayer = aboveMiniPlayer
+        self.bottomInset = bottomInset
     }
 
     // MARK: - Window Methods
@@ -57,16 +61,18 @@ class ToastViewModel: ObservableObject {
         case .never:
             return
         case .interval(let dismissTime):
-            autoDismissTimer = Timer.scheduledTimer(withTimeInterval: dismissTime, repeats: false, block: { [weak self] _ in
+            autoDismissTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(dismissTime))
+                guard !Task.isCancelled else { return }
                 self?.handleAutoDismiss()
-            })
+            }
         }
     }
 
     // If the toast is already being dismiss, then cancel the timer
     func willDismiss() {
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
 
         // Reset the frame to prevent the hit testing from triggering on an invisible view
         frame = nil

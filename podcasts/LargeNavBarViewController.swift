@@ -5,7 +5,6 @@ class LargeNavBarViewController: PCViewController {
         changeNavTint(titleColor: nil, iconsColor: AppTheme.colorForStyle(.primaryIcon02))
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationController?.navigationItem.largeTitleDisplayMode = .automatic
-        navigationController?.navigationBar.sizeToFit()
         largeTitleFont = UIFont.font(ofSize: 22, weight: .bold, scalingWith: .title2)
 
         if !LiquidGlass.isEnabled {
@@ -28,20 +27,7 @@ class LargeNavBarViewController: PCViewController {
         navigationController?.navigationBar.standardAppearance = appearance
     }
 
-    func closeAction() {}
-    @objc func closeTapped(_ sender: Any) {
-        closeAction()
-        dismiss(animated: true, completion: nil)
-    }
-
     override func handleThemeChanged() {
         setupLargeTitle()
-    }
-
-    func addCloseButton() {
-        let closeButton = createStandardCloseButton(imageName: "cancel")
-        closeButton.target = self
-        closeButton.action = #selector(closeTapped)
-        navigationItem.leftBarButtonItem = closeButton
     }
 }

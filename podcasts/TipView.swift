@@ -2,23 +2,6 @@ import Foundation
 import SwiftUI
 import UIKit
 
-struct TipView: View {
-    let title: String
-    let message: String?
-    let sizeChanged: (CGSize)->()
-    let onTap: (()->())?
-
-    @EnvironmentObject var theme: Theme
-
-    var body: some View {
-        ContentSizeGeometryReader { _ in
-            TipViewStatic(title: title, message: message, onTap: onTap)
-        } contentSizeUpdated: { size in
-            sizeChanged(size)
-        }
-    }
-}
-
 struct TipViewStatic: View {
     let title: String
     let message: String?
@@ -118,7 +101,9 @@ extension UIViewController {
 
         popover.delegate = delegate
         popover.permittedArrowDirections = arrow
-        popover.backgroundColor = ThemeColor.primaryUi01()
+        if !LiquidGlass.isEnabled {
+            popover.backgroundColor = ThemeColor.primaryUi01()
+        }
         if let passthroughViews {
             popover.passthroughViews = passthroughViews
         }
@@ -152,16 +137,5 @@ private final class TipPopoverDelegate: NSObject, UIPopoverPresentationControlle
 
     func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
         onDismiss?()
-    }
-}
-
-// MARK: - Previews
-struct TipView_Previews: PreviewProvider {
-    static var previews: some View {
-        VStack {
-            Spacer()
-            TipView(title: L10n.referralsTipTitle(3), message: L10n.referralsTipMessage("2 Months"), sizeChanged: { _ in }, onTap: nil).setupDefaultEnvironment()
-            Spacer()
-        }
     }
 }

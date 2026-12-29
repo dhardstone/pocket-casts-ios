@@ -6,9 +6,13 @@ struct PlaylistDetailView: View {
     @Environment(MainTabViewModel.self) var tabRouter: MainTabViewModel
     @Environment(\.dismiss) var dismiss
 
-    let model: PlaylistDetailsViewModel
+    @State private var model: PlaylistDetailsViewModel
     @FocusState private var focusedSection: FocusSection?
     @FocusState private var rowFocus: EpisodeRowFocus?
+
+    init(model: PlaylistDetailsViewModel) {
+        _model = State(wrappedValue: model)
+    }
 
     enum FocusSection: Hashable {
         case episodes
@@ -23,7 +27,6 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
-        @Bindable var model = model
         ZStack {
             switch model.state {
             case .loading:
@@ -145,6 +148,7 @@ struct PlaylistDetailView: View {
             ZStack {
                 Image(ImageResource.pcLogo)
                     .resizable()
+                    .accessibilityHidden(true)
                     .frame(width: Layout.mosaicSize * 0.75, height: Layout.mosaicSize * 0.75)
             }
             .frame(width: Layout.mosaicSize, height: Layout.mosaicSize)
@@ -191,6 +195,7 @@ struct PlaylistDetailView: View {
                     .font(.caption)
                     .foregroundColor(.pcTextSecondary)
             }
+            .accessibilityElement(children: .combine)
             if !model.episodes.isEmpty {
                 Button {
                     model.playAll()
@@ -211,20 +216,22 @@ struct PlaylistDetailView: View {
     var episodeList: some View {
         List {
             Section {
-                ForEach(model.episodes, id: \.uuid) { episode in
-                    EpisodeRowWithActions(model: EpisodeRowViewModel(episode: episode, podcast: nil, source: .filters), context: .other(showGoToPodcast: true), focus: $rowFocus, detailsDismissed: {
+                ForEach(model.episodeRows) { row in
+                    EpisodeRowWithActions(model: row, context: .other(showGoToPodcast: true), focus: $rowFocus, detailsDismissed: {
                         currentFocus = lastFocus
                     })
-                    .focused($currentFocus, equals: episode.uuid)
-                    .prefersDefaultFocus(episode.uuid == model.episodes.first?.uuid, in: episodeListNamespace)
+                    .focused($currentFocus, equals: row.id)
+                    .prefersDefaultFocus(row.id == model.episodeRows.first?.id, in: episodeListNamespace)
                     .listRowInsets(Layout.rowInsets)
                 }
             } header: {
-                HStack {
-                    Spacer()
-                    archivedFilterMenu
+                if model.isManual {
+                    HStack {
+                        Spacer()
+                        archivedFilterMenu
+                    }
+                    .padding(.bottom, 32)
                 }
-                .padding(.bottom, 32)
             }
         }
         .onChange(of: rowFocus) { _, new in
@@ -283,7 +290,7 @@ struct PlaylistDetailView: View {
 
 #Preview {
     let router = MainTabViewModel()
-    PlaylistDetailView(model: PlaylistDetailsViewModel(playlist: PlaylistItem(playlist: MockData.makeStubPlaylists().first!)))
+    PlaylistDetailView(model: PlaylistDetailsViewModel(playlist: PlaylistItem(playlist: MockData.makeStubPlaylists().first!), detail: true))
         .environment(AppCoordinator())
         .environment(router)
 }

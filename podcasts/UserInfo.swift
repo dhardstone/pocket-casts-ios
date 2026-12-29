@@ -1,6 +1,7 @@
 import Foundation
 import PocketCastsDataModel
 import PocketCastsServer
+import PocketCastsUtils
 
 struct UserInfo {
     struct Profile {
@@ -43,10 +44,6 @@ struct UserInfo {
 
             expirationProgress = (expiration / maxDisplayTime).clamped(to: 0..<1)
         }
-
-        func isExpiring(_ type: SubscriptionTier) -> Bool {
-            self.tier == type && expirationProgress < 1
-        }
     }
 
     struct Stats {
@@ -60,7 +57,7 @@ struct UserInfo {
         let savedTime: Stat
 
         init() {
-            podcastCount = DataManager.sharedManager.podcastCount()
+            podcastCount = DataManager.shared.podcastCount()
             listeningTime = .init(seconds: StatsManager.shared.totalListeningTimeInclusive())
             savedTime = .init(seconds: StatsManager.shared.totalSavedTime())
         }

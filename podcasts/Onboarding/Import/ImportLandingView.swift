@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ImportLandingView: View {
     @EnvironmentObject var theme: Theme
+    @Environment(\.dismiss) private var dismissAction
     let viewModel: ImportViewModel
 
     var body: some View {
@@ -25,7 +26,9 @@ struct ImportLandingView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(viewModel.availableSources) { importSource in
                             NavigationLink(
-                                destination: ImportDetailsView(importSource: importSource, viewModel: viewModel).environmentObject(theme)
+                                destination: ImportDetailsView(importSource: importSource,
+                                                               viewModel: viewModel,
+                                                               onDone: { dismissAction() }).environmentObject(theme)
                             ) {
                                 ImportSourceRowContent(importSource: importSource)
                             }
@@ -37,26 +40,6 @@ struct ImportLandingView: View {
                 }.padding([.leading, .trailing], 24)
             }.padding(.top, 16).padding(.bottom)
                 .background(theme.primaryUi01.ignoresSafeArea())
-    }
-}
-
-private struct ImportSourceRow: View {
-    @EnvironmentObject var theme: Theme
-    let importSource: ImportViewModel.ImportSource
-    let action: () -> Void
-
-    init(importSource: ImportViewModel.ImportSource, _ action: @escaping () -> Void) {
-        self.importSource = importSource
-        self.action = action
-    }
-
-    var body: some View {
-        Button {
-            action()
-        } label: {
-            ImportSourceRowContent(importSource: importSource)
-        }
-        .buttonStyle(ClickyButton())
     }
 }
 
@@ -81,7 +64,7 @@ private struct ImportSourceRowContent: View {
 
             Spacer()
 
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .frame(minHeight: 14)
                 .font(style: .subheadline, weight: .medium, maxSizeCategory: .extraExtraExtraLarge)
                 .foregroundColor(AppTheme.color(for: .primaryIcon02, theme: theme))

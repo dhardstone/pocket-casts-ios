@@ -6,9 +6,9 @@ import UIKit
 class DiscoverFeaturedView: ThemeableView {
 
     static let baseHeight: CGFloat = 182
-    static var scaledHeight: CGFloat {
+    static func scaledHeight(compatibleWith traitCollection: UITraitCollection? = nil) -> CGFloat {
         let metric = UIFontMetrics(forTextStyle: .title1)
-        return max(baseHeight, metric.scaledValue(for: DiscoverFeaturedView.baseHeight))
+        return max(baseHeight, metric.scaledValue(for: DiscoverFeaturedView.baseHeight, compatibleWith: traitCollection))
     }
 
     @IBOutlet var contentView: UIView!
@@ -56,13 +56,22 @@ class DiscoverFeaturedView: ThemeableView {
             subscribeButton.offImage = UIImage(named: "discover_add")
             subscribeButton.tintColor = ThemeColor.contrast02()
 
-            subscribeButton.offAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.follow : L10n.subscribe
-            subscribeButton.onAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.subscribed
+            subscribeButton.offAccessibilityLabel = L10n.follow
+            subscribeButton.onAccessibilityLabel = L10n.unfollow
         }
     }
 
     var onSubscribe: (() -> Void)?
     private var discoverPodcast: DiscoverPodcast?
+
+    /// The horizontal insets of the content, which the background runs under.
+    var contentInsets: UIEdgeInsets {
+        get { contentView.layoutMargins }
+        set {
+            guard newValue != contentView.layoutMargins else { return }
+            contentView.layoutMargins = newValue
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -75,11 +84,17 @@ class DiscoverFeaturedView: ThemeableView {
     }
 
     private func commonInit() {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: DiscoverFeaturedView, _) in
+            view.updateSize()
+        }
+
         Bundle.main.loadNibNamed("DiscoverFeaturedView", owner: self, options: nil)
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
         contentView.anchorToAllSidesOf(view: self)
-        backgroundView.backgroundColor = AppTheme.defaultPodcastBackgroundColor()
+        contentView.insetsLayoutMarginsFromSafeArea = false
+        contentView.layoutMargins = .zero
+        backgroundView.backgroundColor = AppTheme.defaultPodcastBackgroundColor
         setupAlternativeConstraints()
         updateSize()
     }
@@ -101,10 +116,13 @@ class DiscoverFeaturedView: ThemeableView {
         if let title = discoverPodcast.title?.localized {
             if isExplicit {
                 podcastTitle.attributedText = ExplicitBadgeHelper.attributedTitle(title, font: podcastTitle.font)
+                podcastTitle.accessibilityLabel = ExplicitBadgeHelper.accessibilityTitle(title)
             } else {
                 podcastTitle.text = title
+                podcastTitle.accessibilityLabel = nil
             }
         }
+        subscribeButton.setFollowAccessibilityLabels(podcastTitle: discoverPodcast.title?.localized)
 
         if let author = discoverPodcast.author {
             podcastAuthor.text = author
@@ -125,6 +143,7 @@ class DiscoverFeaturedView: ThemeableView {
         if let title = discoverPodcast.title?.localized {
             podcastTitle.text = title
         }
+        subscribeButton.setFollowAccessibilityLabels(podcastTitle: discoverPodcast.title?.localized)
 
         if let author = discoverPodcast.author {
             podcastAuthor.text = author
@@ -135,7 +154,7 @@ class DiscoverFeaturedView: ThemeableView {
         }
         subscribeButton.currentlyOn = false
         if let uuid = discoverPodcast.uuid {
-            if let _ = DataManager.sharedManager.findPodcast(uuid: uuid) {
+            if let _ = DataManager.shared.findPodcast(uuid: uuid) {
                 subscribeButton.currentlyOn = true
             }
         }
@@ -160,7 +179,7 @@ class DiscoverFeaturedView: ThemeableView {
         if !subscribeButton.currentlyOn {
             subscribeButton.currentlyOn = true
             onSubscribe?()
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.subscribeRequestedFromCell, object: self)
+            NotificationCenter.default.post(name: Constants.Notifications.subscribeRequestedFromCell, object: self)
         }
     }
 
@@ -208,14 +227,6 @@ class DiscoverFeaturedView: ThemeableView {
                 titleTopConstraint,
                 titleLeadingConstraint
             ])
-        }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            updateSize()
         }
     }
 }

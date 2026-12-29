@@ -3,6 +3,7 @@ import PocketCastsServer
 import PocketCastsUtils
 import UIKit
 
+@MainActor
 protocol SyncSigninDelegate: AnyObject {
     func signingProcessCompleted()
 }
@@ -96,7 +97,9 @@ class SyncSigninViewController: PCViewController, UITextFieldDelegate {
         mainButton.accessibilityLabel = L10n.signIn
         updateButtonState()
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(named: "nav-back"), style: .done, target: self, action: #selector(closeTapped))
+        let backButton = UIBarButtonItem(image: UIImage(named: "nav-back"), style: .plain, target: self, action: #selector(closeTapped))
+        backButton.accessibilityLabel = L10n.back
+        navigationItem.leftBarButtonItem = backButton
 
         navigationController?.navigationBar.setValue(true, forKey: "hidesShadow")
 
@@ -225,7 +228,7 @@ class SyncSigninViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidStart)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidStart, object: nil)
         if textField == emailField {
             emailBorderView.isSelected = true
             passwordBorderView.isSelected = false
@@ -236,7 +239,7 @@ class SyncSigninViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidEnd)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidEnd, object: nil)
     }
 
     @objc func emailFieldDidChange() {
@@ -294,10 +297,9 @@ class SyncSigninViewController: PCViewController, UITextFieldDelegate {
 
                     self.handleSuccessfulSignIn(username, password: password, userId: userId)
                     RefreshManager.shared.refreshPodcasts(forceEvenIfRefreshedRecently: true)
-                    Settings.setPromotionFinishedAcknowledged(true)
-                    Settings.setLoginDetailsUpdated()
+                    Settings.promotionFinishedAcknowledged = true
 
-                    NotificationCenter.postOnMainThread(notification: .userSignedIn)
+                    NotificationCenter.default.post(name: .userSignedIn, object: nil)
                 })
             }
         }
@@ -329,15 +331,16 @@ class SyncSigninViewController: PCViewController, UITextFieldDelegate {
 
         // we've signed in, set all our existing podcasts to
         // be non synced if the user never logged in before
-        if (FeatureFlag.onlyMarkPodcastsUnsyncedForNewUsers.enabled && ServerSettings.lastSyncTime == nil)
-            || !FeatureFlag.onlyMarkPodcastsUnsyncedForNewUsers.enabled {
-            DataManager.sharedManager.markAllPodcastsUnsynced()
+        if ServerSettings.lastSyncTime == nil {
+            DataManager.shared.markAllPodcastsUnsynced()
         }
 
         SyncManager.syncReason = .login
         ServerSettings.clearLastSyncTime()
         ServerSettings.setSyncingEmail(email: username)
 
+        // Set before posting so the state WatchManager sends on login change tells the watch to fetch the new login details
+        Settings.setLoginDetailsUpdated()
         NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
 
         Analytics.track(.userSignedIn, properties: ["source": "password"])

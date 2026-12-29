@@ -62,6 +62,8 @@ struct WhatsNewFullView: View {
                 .padding(.horizontal, 24)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .clipped()
         .overlay(alignment: .topTrailing) {
             closeButton
         }
@@ -70,7 +72,7 @@ struct WhatsNewFullView: View {
             track(.whatsnewShown)
         }
         .onDisappear {
-            NotificationCenter.postOnMainThread(notification: .whatsNewDismissed)
+            NotificationCenter.default.post(name: .whatsNewDismissed, object: nil)
         }
     }
 

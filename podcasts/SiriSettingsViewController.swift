@@ -3,7 +3,7 @@ import PocketCastsDataModel
 import PocketCastsUtils
 import UIKit
 
-class SiriSettingsViewController: PCViewController, UITableViewDelegate, UITableViewDataSource, INUIAddVoiceShortcutViewControllerDelegate, INUIEditVoiceShortcutViewControllerDelegate {
+class SiriSettingsViewController: PCViewController, UITableViewDelegate, UITableViewDataSource, @MainActor INUIAddVoiceShortcutViewControllerDelegate, @MainActor INUIEditVoiceShortcutViewControllerDelegate {
     @IBOutlet var tableView: UITableView! {
         didSet {
             tableView.register(UINib(nibName: "SiriShortcutEnabledCell", bundle: nil), forCellReuseIdentifier: enabledCellId)
@@ -138,7 +138,7 @@ class SiriSettingsViewController: PCViewController, UITableViewDelegate, UITable
 
     private func showPodcastShortcutsViewController() {
         let viewController = PodcastShortcutsViewController()
-        var podcasts = DataManager.sharedManager.allPodcastsOrderedByTitle()
+        var podcasts = DataManager.shared.allPodcastsOrderedByTitle()
         for podcast in podcasts {
             for existingShortcut in enabledShortcuts {
                 guard existingShortcut.shortcut.intent is INPlayMediaIntent else { continue }
@@ -157,7 +157,7 @@ class SiriSettingsViewController: PCViewController, UITableViewDelegate, UITable
 
     private func showPlaylistsShortcutsViewController() {
         let viewController = PlaylistsShortcutsViewController()
-        let playlists = DataManager.sharedManager.allPlaylists(includeDeleted: false)
+        let playlists = DataManager.shared.allPlaylists(includeDeleted: false)
         viewController.playlists = playlists
         viewController.delegate = self
         navigationController?.pushViewController(viewController, animated: true)
@@ -233,16 +233,6 @@ class SiriSettingsViewController: PCViewController, UITableViewDelegate, UITable
             enabledShortcuts.remove(at: index)
         }
         reloadData()
-    }
-
-    func voiceShortcutForShortcut(shortcut: INShortcut) -> INVoiceShortcut? {
-        guard let existingShortcuts = enabledShortcuts else { return nil }
-        for voice in existingShortcuts {
-            if voice.shortcut == shortcut {
-                return voice
-            }
-        }
-        return nil
     }
 
     // MARK: INUIAddVoiceShortcutViewController

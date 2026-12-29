@@ -40,8 +40,8 @@ class CategorySponsoredCell: ThemeableCell {
             subscribeButton.onImage = UIImage(named: "discover_tick")
             subscribeButton.offImage = UIImage(named: "discover_add")
             subscribeButton.tintColor = ThemeColor.secondaryIcon01()
-            subscribeButton.offAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.follow : L10n.subscribe
-            subscribeButton.onAccessibilityLabel = FeatureFlag.useFollowNaming.enabled ? L10n.unfollow : L10n.subscribed
+            subscribeButton.offAccessibilityLabel = L10n.follow
+            subscribeButton.onAccessibilityLabel = L10n.unfollow
 
             NotificationCenter.default.addObserver(self, selector: #selector(podcastWasAdded), name: Constants.Notifications.podcastAdded, object: nil)
         }
@@ -57,16 +57,17 @@ class CategorySponsoredCell: ThemeableCell {
         self.discoverPromotion = discoverPromotion
 
         podcastTitle.text = discoverPromotion.title
+        subscribeButton.setFollowAccessibilityLabels(podcastTitle: discoverPromotion.title)
         descriptionLabel.text = discoverPromotion.description
         descriptionLabel.setLineSpacing(lineSpacing: 1, lineHeightMultiple: 1.2)
         descriptionLabel.sizeToFit()
 
         if let uuid = discoverPromotion.podcast_uuid {
-            if let _ = DataManager.sharedManager.findPodcast(uuid: uuid) {
+            if let _ = DataManager.shared.findPodcast(uuid: uuid) {
                 subscribeButton.currentlyOn = true
             }
             let imageUrl = DiscoverServerHandler.thumbnailUrlString(forPodcast: uuid, size: 140)
-            ImageManager.sharedManager.loadSearchImage(imageUrl: imageUrl, imageView: podcastImage, placeholderSize: .list)
+            ImageManager.shared.loadSearchImage(imageUrl: imageUrl, imageView: podcastImage, placeholderSize: .list)
         }
         subscribeButton.currentlyOn = isSubscribed
         subscribeButton.shouldAnimate = true
@@ -74,7 +75,7 @@ class CategorySponsoredCell: ThemeableCell {
 
     @objc private func podcastWasAdded() {
         if let podcastUuid = discoverPromotion?.podcast_uuid {
-            if let _ = DataManager.sharedManager.findPodcast(uuid: podcastUuid) {
+            if let _ = DataManager.shared.findPodcast(uuid: podcastUuid) {
                 if !subscribeButton.currentlyOn { subscribeButton.currentlyOn = true }
             } else {
                 if subscribeButton.currentlyOn { subscribeButton.currentlyOn = false }
@@ -99,7 +100,7 @@ class CategorySponsoredCell: ThemeableCell {
     override func prepareForReuse() {
         super.prepareForReuse()
 
-        ImageManager.sharedManager.cancelLoad(podcastImage)
+        ImageManager.shared.cancelLoad(podcastImage)
 
         subscribeButton.shouldAnimate = false
         discoverPromotion = nil
@@ -107,7 +108,9 @@ class CategorySponsoredCell: ThemeableCell {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        style = .primaryUi06
+        MainActor.assumeIsolated {
+            style = .primaryUi06
+        }
     }
 
     override func setSelected(_ selected: Bool, animated: Bool) {

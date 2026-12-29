@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Intents
 import PocketCastsDataModel
@@ -7,6 +8,8 @@ import PocketCastsUtils
 class SiriShortcutsManager: CustomObserver {
     static let shared = SiriShortcutsManager()
 
+    private var podcastChangesCancellable: AnyCancellable?
+
     var analyticsSource: AnalyticsSource {
         .siri
     }
@@ -14,8 +17,12 @@ class SiriShortcutsManager: CustomObserver {
     func setup() {
         addDefaultSuggestions()
         publishSubscribedPodcasts()
-        addCustomObserver(Constants.Notifications.podcastAdded, selector: #selector(publishSubscribedPodcasts))
-        addCustomObserver(Constants.Notifications.podcastDeleted, selector: #selector(publishSubscribedPodcasts))
+        podcastChangesCancellable = NotificationCenter.default.publisher(for: Constants.Notifications.podcastAdded)
+            .merge(with: NotificationCenter.default.publisher(for: Constants.Notifications.podcastDeleted))
+            .debounce(for: .seconds(1), scheduler: DispatchQueue(label: "au.com.pocketcasts.SiriShortcutsManager", qos: .utility))
+            .sink { [weak self] _ in
+                self?.publishSubscribedPodcasts()
+            }
     }
 
     func defaultSuggestions() -> [INShortcut] {
@@ -33,15 +40,11 @@ class SiriShortcutsManager: CustomObserver {
         INVoiceShortcutCenter.shared.setShortcutSuggestions(defaultSuggestions())
     }
 
-    func removeAllSuggestions() {
-        INVoiceShortcutCenter.shared.setShortcutSuggestions([])
-    }
-
     func isDefaultSuggestion(voiceShortcut: INVoiceShortcut) -> Bool {
         defaultSuggestions().contains { $0.intent?.suggestedInvocationPhrase == voiceShortcut.shortcut.intent?.suggestedInvocationPhrase }
     }
 
-    func voiceShortcutForPodcast(podcast: Podcast, completion: @escaping ((INVoiceShortcut?) -> Void)) {
+    func voiceShortcut(for podcast: Podcast, completion: @escaping ((INVoiceShortcut?) -> Void)) {
         INVoiceShortcutCenter.shared.getAllVoiceShortcuts { allVoiceShortcuts, _ in
             if let shortcuts = allVoiceShortcuts {
                 for shortcut in shortcuts {
@@ -59,7 +62,7 @@ class SiriShortcutsManager: CustomObserver {
         }
     }
 
-    func voiceShortcutForFilter(filter: EpisodeFilter, completion: @escaping ((INVoiceShortcut?) -> Void)) {
+    func voiceShortcut(for filter: EpisodeFilter, completion: @escaping ((INVoiceShortcut?) -> Void)) {
         INVoiceShortcutCenter.shared.getAllVoiceShortcuts { allVoiceShortcuts, error in
             if let shortcuts = allVoiceShortcuts {
                 for shortcut in shortcuts {
@@ -180,7 +183,7 @@ class SiriShortcutsManager: CustomObserver {
         var podcastArtwork: INImage? = INImage(named: "noartwork-page-dark")
 
         // Load the artwork from cache, or default to the no artwork image
-        if let image = ImageManager.sharedManager.cachedImageFor(podcastUuid: podcastUuid, size: .grid) {
+        if let image = ImageManager.shared.cachedImageFor(podcastUuid: podcastUuid, size: .grid) {
             podcastArtwork = INImage(uiImage: image)
         }
 
@@ -316,8 +319,8 @@ class SiriShortcutsManager: CustomObserver {
 
     func setSleepTimerIntent() -> INIntent {
         let intent = SJSleepTimerIntent()
-        intent.minutes = Settings.customSleepTime() as NSNumber
-        let formattedTime = TimeFormatter.shared.minutesHoursFormatted(time: Settings.customSleepTime())
+        intent.minutes = Settings.customSleepTime as NSNumber
+        let formattedTime = TimeFormatter.shared.minutesHoursFormatted(time: Settings.customSleepTime)
         intent.suggestedInvocationPhrase = L10n.siriShortcutExtendSleepTimer(formattedTime)
         return intent
     }
@@ -332,7 +335,7 @@ class SiriShortcutsManager: CustomObserver {
     // MARK: - Donate Actions to siri
 
     func donatePodcastPlayed(podcastUuid: String) {
-        guard let podcast = DataManager.sharedManager.findPodcast(uuid: podcastUuid) else { return }
+        guard let podcast = DataManager.shared.findPodcast(uuid: podcastUuid) else { return }
 
         let intent = playPodcastIntent(podcast: podcast)
         let interaction = INInteraction(intent: intent, response: nil)
@@ -340,7 +343,7 @@ class SiriShortcutsManager: CustomObserver {
     }
 
     func donatePlaylistPlayed(playlistUuid: String) {
-        guard let playlist = DataManager.sharedManager.findPlaylist(uuid: playlistUuid) else { return }
+        guard let playlist = DataManager.shared.findPlaylist(uuid: playlistUuid) else { return }
 
         let intent = playPlaylistIntent(playlist: playlist)
         let interaction = INInteraction(intent: intent, response: nil)
@@ -351,7 +354,7 @@ class SiriShortcutsManager: CustomObserver {
 
     func resumePlayback() -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriResume()
-        if PlaybackManager.shared.currentEpisode() != nil {
+        if PlaybackManager.shared.currentEpisode != nil {
             AnalyticsPlaybackHelper.shared.currentSource = analyticsSource
             PlaybackManager.shared.play()
             return INPlayMediaIntentResponseCode.success
@@ -368,7 +371,7 @@ class SiriShortcutsManager: CustomObserver {
 
     func markAsPlayed() -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriMarkAsPlayed()
-        guard let currentEpisode = PlaybackManager.shared.currentEpisode() else {
+        guard let currentEpisode = PlaybackManager.shared.currentEpisode else {
             return INPlayMediaIntentResponseCode.failureNoUnplayedContent
         }
         AnalyticsEpisodeHelper.shared.currentSource = analyticsSource
@@ -379,26 +382,27 @@ class SiriShortcutsManager: CustomObserver {
     func playUpNext() -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriUpNext()
         // unlike when the user taps an episode in Up Next, their intention here is probably to remove the currently playing episode, and go to the next one if it exists
-        guard let currentEpisode = PlaybackManager.shared.currentEpisode(), PlaybackManager.shared.queue.upNextCount() > 0 else {
+        guard let currentEpisode = PlaybackManager.shared.currentEpisode, PlaybackManager.shared.queue.upNextCount > 0 else {
             return INPlayMediaIntentResponseCode.failureNoUnplayedContent
         }
         PlaybackManager.shared.removeIfPlayingOrQueued(episode: currentEpisode, fireNotification: true, userInitiated: true)
         return INPlayMediaIntentResponseCode.success
     }
 
-    func playSuggested() -> INPlayMediaIntentResponseCode {
+    @MainActor
+    func playSuggested() async -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriSurpriseMe()
         let recommendationHelper = RecommendationHelper()
-        guard let episodeInfo = recommendationHelper.recommendEpisode() else {
+        guard let episodeInfo = await recommendationHelper.recommendEpisode() else {
             return INPlayMediaIntentResponseCode.failureRequiringAppLaunch
         }
 
-        if let episode = DataManager.sharedManager.findEpisode(uuid: episodeInfo.uuid) {
+        if let episode = DataManager.shared.findEpisode(uuid: episodeInfo.uuid) {
             AnalyticsPlaybackHelper.shared.currentSource = analyticsSource
             PlaybackManager.shared.load(episode: episode, autoPlay: true, overrideUpNext: false)
         } else {
             ServerPodcastManager.shared.addFromUuid(podcastUuid: episodeInfo.podcastUuid, subscribe: false, completion: { [weak self] success in
-                if let episode = DataManager.sharedManager.findEpisode(uuid: episodeInfo.uuid), success {
+                if let episode = DataManager.shared.findEpisode(uuid: episodeInfo.uuid), success {
                     AnalyticsPlaybackHelper.shared.currentSource = self?.analyticsSource
                     PlaybackManager.shared.load(episode: episode, autoPlay: true, overrideUpNext: false)
                 }
@@ -421,13 +425,10 @@ class SiriShortcutsManager: CustomObserver {
         return INPlayMediaIntentResponseCode.success
     }
 
-    func skipToNextEpisode() { // ? in podcast or playlist
-    }
-
-    func sleepTimer(newTime: Int) -> Bool {
+    func setSleepTimer(duration: TimeInterval) -> Bool {
         AnalyticsHelper.siriSleeptimer()
-        guard let timeInterval = TimeInterval(exactly: newTime) else { return false }
-        PlaybackManager.shared.setSleepTimerInterval(timeInterval)
+        guard let duration = SleepTimerIntentDuration.boundedValue(duration) else { return false }
+        PlaybackManager.shared.setSleepTimerInterval(duration)
         return true
     }
 
@@ -436,18 +437,18 @@ class SiriShortcutsManager: CustomObserver {
         guard let minutes = TimeInterval(exactly: addTime) else { return false }
         let sixtySeconds: TimeInterval = 1.minutes
         let addSeconds = sixtySeconds * minutes
-        PlaybackManager.shared.sleepTimeRemaining += addSeconds
+        PlaybackManager.shared.extendSleepTimer(by: addSeconds, source: .siri)
         return true
     }
 
     func playFilter(uuid: String) -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriPlayTopFilter()
-        guard let filter = DataManager.sharedManager.findPlaylist(uuid: uuid) else {
+        guard let filter = DataManager.shared.findPlaylist(uuid: uuid) else {
             return INPlayMediaIntentResponseCode.failureUnknownMediaType
         }
 
         let query = PlaylistQueryBuilder.queryFor(filter: filter, episodeUuidToAdd: filter.episodeUuidToAddToQueries(), limit: 1)
-        if let topEpisode = DataManager.sharedManager.findEpisodesWhere(customWhere: query, arguments: nil).first {
+        if let topEpisode = DataManager.shared.findEpisodesWhere(customWhere: query, arguments: nil).first {
             AnalyticsPlaybackHelper.shared.currentSource = analyticsSource
             PlaybackManager.shared.load(episode: topEpisode, autoPlay: true, overrideUpNext: false)
             return INPlayMediaIntentResponseCode.success
@@ -457,7 +458,7 @@ class SiriShortcutsManager: CustomObserver {
     }
 
     func playAllFilter(uuid: String) -> INPlayMediaIntentResponseCode {
-        guard let filter = DataManager.sharedManager.findPlaylist(uuid: uuid) else {
+        guard let filter = DataManager.shared.findPlaylist(uuid: uuid) else {
             return INPlayMediaIntentResponseCode.failureUnknownMediaType
         }
 
@@ -467,7 +468,7 @@ class SiriShortcutsManager: CustomObserver {
 
     func playPodcast(uuid: String) -> INPlayMediaIntentResponseCode {
         AnalyticsHelper.siriPlayPodcast()
-        guard let podcast = DataManager.sharedManager.findPodcast(uuid: uuid) else {
+        guard let podcast = DataManager.shared.findPodcast(uuid: uuid) else {
             return INPlayMediaIntentResponseCode.failureUnknownMediaType
         }
 
@@ -475,7 +476,7 @@ class SiriShortcutsManager: CustomObserver {
 
         let sortStr = PodcastEpisodeSortOrder.newestToOldest == episodeSortOrder ? "DESC" : "ASC"
         let query = "podcast_id = \(podcast.id) AND playingStatus <> \(PlayingStatus.completed.rawValue) AND archived = 0 ORDER BY publishedDate \(sortStr), addedDate \(sortStr) LIMIT 1"
-        if let topEpisode = DataManager.sharedManager.findEpisodesWhere(customWhere: query, arguments: nil).first {
+        if let topEpisode = DataManager.shared.findEpisodesWhere(customWhere: query, arguments: nil).first {
             AnalyticsPlaybackHelper.shared.currentSource = analyticsSource
             PlaybackManager.shared.load(episode: topEpisode, autoPlay: true, overrideUpNext: false)
             return INPlayMediaIntentResponseCode.success
@@ -484,9 +485,9 @@ class SiriShortcutsManager: CustomObserver {
         }
     }
 
-    @objc func publishSubscribedPodcasts() {
+    func publishSubscribedPodcasts() {
         guard let sharedDefaults = UserDefaults(suiteName: SharedConstants.GroupUserDefaults.groupContainerId) else { return }
-        let podcasts = DataManager.sharedManager.allPodcastsOrderedByTitle()
+        let podcasts = DataManager.shared.allPodcastsOrderedByTitle()
 
         var searchPodcasts = [SiriPodcastItem]()
         for podcast in podcasts {
@@ -498,7 +499,6 @@ class SiriShortcutsManager: CustomObserver {
         do {
             let serializedItems = try JSONEncoder().encode(searchPodcasts)
             sharedDefaults.set(serializedItems, forKey: SharedConstants.GroupUserDefaults.siriSearchItems)
-            sharedDefaults.synchronize()
         } catch {
             FileLog.shared.addMessage("Unable to encode data for Siri Podcast Search: \(error.localizedDescription)")
         }

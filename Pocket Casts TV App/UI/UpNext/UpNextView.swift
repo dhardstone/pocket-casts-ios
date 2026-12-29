@@ -6,7 +6,7 @@ struct UpNextView: View {
     @Environment(AppCoordinator.self) var coordinator
     @Environment(MainTabViewModel.self) var tabRouter: MainTabViewModel
 
-    @State private var model: UpNextViewModel
+    @Bindable var model: UpNextViewModel
     @State private var path = StackPath()
 
     @Namespace private var rowNamespace
@@ -14,10 +14,6 @@ struct UpNextView: View {
 
     @State private var lastFocus: String?
     @FocusState private var currentFocus: String?
-
-    init(model: UpNextViewModel) {
-        _model = State(wrappedValue: model)
-    }
 
     var body: some View {
         ZStack {
@@ -91,7 +87,7 @@ struct UpNextView: View {
         let count = model.episodes.count
         let episodeText = count == 1
             ? L10n.podcastEpisodeCountSingular
-            : L10n.podcastEpisodeCountPluralFormat(count.localized())
+            : L10n.podcastEpisodeCountPluralFormat(count.localized(.decimal))
         let totalSeconds = model.episodes.reduce(0.0) { sum, episode in
             sum + max(0, episode.duration - episode.playedUpTo)
         }
@@ -108,6 +104,7 @@ struct UpNextView: View {
             Text(L10n.tvUpNextEmptySubtitle)
         } actions: {
             Button(L10n.tvUpNextEmptyActionTitle) {
+                Analytics.track(.upNextDiscoverButtonTapped)
                 tabRouter.selectedTab = .home
             }
         }

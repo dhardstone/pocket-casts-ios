@@ -1,4 +1,5 @@
 import Combine
+import Kingfisher
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
@@ -6,7 +7,7 @@ import SafariServices
 import UIKit
 import WebKit
 
-class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionControllerDelegate {
+class EpisodeDetailViewController: FakeNavViewController, @MainActor UIDocumentInteractionControllerDelegate {
     @IBOutlet var containerScrollView: PagedUIScrollView!
 
     private var cancellables = Set<AnyCancellable>()
@@ -24,6 +25,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     @IBOutlet var episodeName: ThemeableLabel! {
         didSet {
             episodeName.font = UIFont.font(ofSize: 22, weight: .bold, scalingWith: .title2)
+            episodeName.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -33,6 +35,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
             podcastName.addGestureRecognizer(tapGesture)
             podcastName.isUserInteractionEnabled = true
             podcastName.font = UIFont.font(ofSize: 16, weight: .medium, scalingWith: .callout)
+            podcastName.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -66,7 +69,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     @IBOutlet var buttonsStackView: UIStackView!
     @IBOutlet var downloadBtn: UIButton! {
         didSet {
-            downloadBtn.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote)
+            downloadBtn.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
             downloadBtn.titleLabel?.adjustsFontForContentSizeCategory = true
             downloadBtn.titleLabel?.numberOfLines = 3
             downloadBtn.imageView?.adjustsImageSizeForAccessibilityContentSizeCategory = true
@@ -75,7 +78,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     @IBOutlet var addButton: UIButton! {
         didSet {
-            addButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote)
+            addButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
             addButton.titleLabel?.adjustsFontForContentSizeCategory = true
             addButton.titleLabel?.numberOfLines = 3
         }
@@ -85,7 +88,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     @IBOutlet var playStatusButton: UIButton! {
         didSet {
-            playStatusButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote)
+            playStatusButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
             playStatusButton.titleLabel?.adjustsFontForContentSizeCategory = true
             playStatusButton.titleLabel?.numberOfLines = 3
         }
@@ -93,7 +96,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     @IBOutlet var archiveButton: UIButton! {
         didSet {
-            archiveButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote)
+            archiveButton.titleLabel?.font = UIFont.font(ofSize: 13, weight: .regular, scalingWith: .footnote, maxSizeCategory: .extraExtraExtraLarge)
             archiveButton.titleLabel?.adjustsFontForContentSizeCategory = true
             archiveButton.titleLabel?.numberOfLines = 3
         }
@@ -117,8 +120,8 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     @IBOutlet var messageView: RoundedBorderView! {
         didSet {
-            messageView.getBorderColor = { AppTheme.episodeMessageBorderColor(for: self.themeOverride) }
-            messageView.getBgColor = { AppTheme.episodeMessageBackgroundColor(for: self.themeOverride) }
+            messageView.getBorderColor = { [weak self] in AppTheme.episodeMessageBorderColor(for: self?.themeOverride) }
+            messageView.getBgColor = { [weak self] in AppTheme.episodeMessageBackgroundColor(for: self?.themeOverride) }
         }
     }
 
@@ -127,6 +130,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         didSet {
             messageTitle.style = .primaryText01
             messageTitle.font = UIFont.font(ofSize: 16, weight: .medium, scalingWith: .callout)
+            messageTitle.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -134,12 +138,14 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         didSet {
             messageDetails.style = .primaryText02
             messageDetails.font = UIFont.font(ofSize: 14, weight: .medium, scalingWith: .subheadline)
+            messageDetails.adjustsFontForContentSizeCategory = true
         }
     }
 
     @IBOutlet var failedToLoadLabel: ThemeableLabel! {
         didSet {
             failedToLoadLabel.font = UIFont.font(ofSize: 16, weight: .regular, scalingWith: .callout)
+            failedToLoadLabel.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -155,6 +161,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     private var episodeArtworkURL: URL?
     private var didResolveEpisodeArtwork = false
+    private var didLoadBaseEpisodeArtwork = false
 
     var rawShowNotes: String?
     var lastThemeRenderedNotesIn: Theme.ThemeType?
@@ -168,34 +175,39 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     let viewSource: EpisodeDetailViewSource
 
+    let dataManager: DataManager
+
     let fromPlaylist: AutoplayHelper.Playlist?
 
     private var currentTab: Tab = .details
 
     // MARK: - Init
 
-    init(episodeUuid: String, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil, timestamp: TimeInterval? = nil) {
+    init(episodeUuid: String, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil, timestamp: TimeInterval? = nil, dataManager: DataManager = .shared) {
         // it's ok to crash here, an episode card with no episode or podcast is invalid
-        episode = DataManager.sharedManager.findEpisode(uuid: episodeUuid)!
-        podcast = DataManager.sharedManager.findPodcast(uuid: episode.podcastUuid, includeUnsubscribed: true)!
+        episode = dataManager.findEpisode(uuid: episodeUuid)!
+        podcast = dataManager.findPodcast(uuid: episode.podcastUuid, includeUnsubscribed: true)!
+        self.dataManager = dataManager
         viewSource = source
         fromPlaylist = playlist
         self.timestamp = timestamp
         super.init(nibName: "EpisodeDetailViewController", bundle: nil)
     }
 
-    init(episodeUuid: String, podcast: Podcast, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil) {
-        episode = DataManager.sharedManager.findEpisode(uuid: episodeUuid)! // it's ok to crash here, an episode card with no episode is invalid
+    init(episodeUuid: String, podcast: Podcast, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil, dataManager: DataManager = .shared) {
+        episode = dataManager.findEpisode(uuid: episodeUuid)! // it's ok to crash here, an episode card with no episode is invalid
         self.podcast = podcast
+        self.dataManager = dataManager
         viewSource = source
         fromPlaylist = playlist
 
         super.init(nibName: "EpisodeDetailViewController", bundle: nil)
     }
 
-    init(episode: Episode, podcast: Podcast, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil) {
+    init(episode: Episode, podcast: Podcast, source: EpisodeDetailViewSource, playlist: AutoplayHelper.Playlist? = nil, dataManager: DataManager = .shared) {
         self.episode = episode
         self.podcast = podcast
+        self.dataManager = dataManager
         viewSource = source
         fromPlaylist = playlist
 
@@ -217,6 +229,10 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     override func viewDidLoad() {
         super.viewDidLoad()
 
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: EpisodeDetailViewController, _) in
+            controller.updateSize()
+        }
+
         addBookmarksTabIfNeeded()
 
         closeTapped = { [weak self] in
@@ -226,7 +242,6 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
             self.didDismiss()
         }
 
-        modalPresentationCapturesStatusBarAppearance = true
         presentationController?.delegate = self
 
         // Hide the scroll title if the tabs are visible
@@ -250,15 +265,16 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
 
+        didLoadBaseEpisodeArtwork = false
         updateDisplayedData()
         updateColors()
+
+        loadShowNotes()
+        loadEpisodeArtwork()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-
-        loadShowNotes()
-        loadEpisodeArtwork()
 
         bookmarksController.view.isHidden = false
 
@@ -274,6 +290,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
         addCustomObserver(Constants.Notifications.downloadProgress, selector: #selector(updateDownloadProgress))
         addCustomObserver(Constants.Notifications.episodeDownloaded, selector: #selector(episodeDownloadedEvent))
+        addCustomObserver(.episodeEmbeddedArtworkLoaded, selector: #selector(episodeEmbeddedArtworkLoaded))
 
         addCustomObserver(Constants.Notifications.episodePlayStatusChanged, selector: #selector(specificEpisodeEventDidFire(_:)))
         addCustomObserver(Constants.Notifications.episodeArchiveStatusChanged, selector: #selector(specificEpisodeEventDidFire(_:)))
@@ -312,10 +329,6 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         }
     }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle {
-        .lightContent
-    }
-
     // MARK: - Event Based Updates
 
     @objc private func specificEpisodeEventDidFire(_ notification: Notification) {
@@ -335,8 +348,16 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     }
 
     @objc private func episodeDownloadedEvent() {
+        didLoadBaseEpisodeArtwork = false
         updateDisplayedData()
         updateColors()
+    }
+
+    @objc private func episodeEmbeddedArtworkLoaded() {
+        guard episodeArtworkURL == nil else { return }
+
+        didLoadBaseEpisodeArtwork = false
+        updateArtwork()
     }
 
     @objc private func generalEpisodeEventDidFire() {
@@ -387,7 +408,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     private func performUpdateDisplayedData(reloadingEpisode: Bool = true) {
         if reloadingEpisode {
-            guard let updatedEpisode = DataManager.sharedManager.findEpisode(uuid: episode.uuid) else { return }
+            guard let updatedEpisode = dataManager.findEpisode(uuid: episode.uuid) else { return }
             episode = updatedEpisode
         }
 
@@ -398,7 +419,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
                 downloadBtn.setTitle(L10n.cancel, for: .normal)
                 downloadIndicator.progress = 1
                 downloadIndicator.color = ThemeColor.secondaryIcon01(for: themeOverride)
-            } else if let progress = DownloadManager.shared.progressManager.progressForEpisode(episode.uuid) {
+            } else if let progress = DownloadManager.shared.progressManager.progress(forEpisodeUuid: episode.uuid) {
                 downloadBtn.setTitle(progress.percentageProgressAsString(), for: .normal)
                 downloadIndicator.progress = CGFloat(progress.progress())
             } else {
@@ -413,7 +434,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         podcastName.text = podcast.title
         updateArtwork()
 
-        episodeInfo.text = DateFormatHelper.sharedHelper.longLocalizedFormat(episode.publishedDate) + " · " + episode.displayableTimeLeft()
+        episodeInfo.text = DateFormatHelper.shared.longLocalizedFormat(episode.publishedDate) + " · " + episode.displayableTimeLeft()
 
         updateStar()
 
@@ -424,14 +445,22 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     }
 
     private func updateArtwork() {
-        // While episode artwork is enabled but not yet resolved, show a placeholder. Once resolved,
-        // show the episode's own artwork, falling back to the podcast artwork when there is none.
-        if Settings.loadEmbeddedImages, !didResolveEpisodeArtwork {
-            podcastImage.setPlaceholder(size: .page)
-        } else if let episodeArtworkURL {
+        guard Settings.loadEmbeddedImages else {
+            didLoadBaseEpisodeArtwork = false
+            podcastImage.setPodcast(uuid: podcast.uuid, size: .page)
+            return
+        }
+
+        if let episodeArtworkURL {
             podcastImage.setEpisodeArtwork(url: episodeArtworkURL, size: .page)
-        } else if let uuid = episode.parentPodcast()?.uuid {
-            podcastImage.setPodcast(uuid: uuid, size: .page)
+        } else if !didResolveEpisodeArtwork, !EpisodeArtwork().isCached(episodeUuid: episode.uuid) {
+            podcastImage.setPlaceholder(size: .page)
+        } else if !didLoadBaseEpisodeArtwork {
+            // Reading embedded artwork from a downloaded file is expensive. Only retry when
+            // artwork becomes available, a download finishes, or the screen is revisited.
+            didLoadBaseEpisodeArtwork = true
+            podcastImage.imageView?.kf.cancelDownloadTask()
+            podcastImage.setBaseEpisode(episode: episode, size: .page)
         }
     }
 
@@ -476,7 +505,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         showNotesWebView.backgroundColor = bgColor
         view.backgroundColor = bgColor
 
-        let podcastColor = (themeOverride?.isDark ?? Theme.isDarkTheme()) ? ColorManager.darkThemeTintForPodcast(podcast) : ColorManager.lightThemeTintForPodcast(podcast)
+        let podcastColor = podcast.readableTint(for: themeOverride)
         podcastName.textColor = ThemeColor.podcastText02(podcastColor: podcastColor, for: themeOverride)
         episodeChevron.tintColor = ThemeColor.podcastIcon02(podcastColor: podcastColor, for: themeOverride)
         progressView.backgroundColor = ThemeColor.podcastIcon02(podcastColor: podcastColor, for: themeOverride)
@@ -499,7 +528,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
         messageIcon.tintColor = primaryText02
 
-        if lastThemeRenderedNotesIn != (themeOverride ?? Theme.sharedTheme.activeTheme) {
+        if lastThemeRenderedNotesIn != (themeOverride ?? Theme.shared.activeTheme) {
             renderShowNotes()
         }
 
@@ -514,7 +543,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
     // MARK: - Sharing
 
     @objc private func shareTapped(_ sender: UIButton) {
-        SharingModal.showModal(episode: episode, from: analyticsSource, in: self)
+        SharingModal.showModal(episode: episode, from: analyticsSource, in: self, usePlayerStyle: false, themeOverride: themeOverride)
     }
 
     @objc private func podcastNameTapped() {
@@ -523,7 +552,7 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
         Analytics.track(.episodeDetailPodcastNameTapped, properties: ["source": viewSource])
 
         dismiss(animated: true) {
-            NavigationManager.sharedManager.navigateTo(NavigationManager.podcastPageKey, data: [NavigationManager.podcastKey: podcast])
+            NavigationManager.shared.navigateTo(.podcastPage(.podcast(podcast), source: .episodeDetails))
         }
     }
 
@@ -537,14 +566,6 @@ class EpisodeDetailViewController: FakeNavViewController, UIDocumentInteractionC
 
     func documentInteractionControllerDidDismissOpenInMenu(_ controller: UIDocumentInteractionController) {
         docController = nil
-    }
-
-    private func shareLinkToEpisode(sharePosition: Bool, sourceRect: CGRect) {
-        let shareTime = sharePosition ? episode.playedUpTo : 0
-
-        let type = shareTime == 0 ? "episode" : "current_position"
-
-        SharingHelper.shared.shareLinkTo(episode: episode, shareTime: shareTime, fromController: self, sourceRect: sourceRect, sourceView: view, fromSource: analyticsSource, analyticsType: type)
     }
 
     func episodeFileAction(from sourceRect: CGRect) -> OptionAction? {
@@ -669,7 +690,7 @@ private extension EpisodeDetailViewController {
 
         fakeNavView.addSubview(tabContainerView)
 
-        let trailingAnchor = tabContainerView.trailingAnchor.constraint(equalTo: fakeNavView.trailingAnchor)
+        let trailingAnchor = tabContainerView.trailingAnchor.constraint(equalTo: fakeNavView.safeAreaLayoutGuide.trailingAnchor)
         NSLayoutConstraint.activate([
             tabContainerView.leadingAnchor.constraint(equalTo: backBtn.trailingAnchor),
             trailingAnchor,
@@ -767,7 +788,7 @@ private extension EpisodeDetailViewController {
 
         tabContainerTrailingAnchor.isActive = false
 
-        let anchor = rightActionButtons.last?.leadingAnchor ?? fakeNavView.trailingAnchor
+        let anchor = rightActionButtons.last?.leadingAnchor ?? fakeNavView.safeAreaLayoutGuide.trailingAnchor
         let trailingAnchor = tabContainerView.trailingAnchor.constraint(equalTo: anchor)
 
         trailingAnchor.isActive = true
@@ -777,6 +798,7 @@ private extension EpisodeDetailViewController {
 }
 
 enum EpisodeDetailViewSource: String, AnalyticsDescribable {
+    case bookmarks
     case discover
     case downloads
     case listeningHistory = "listening_history"
@@ -804,11 +826,5 @@ extension EpisodeDetailViewController {
         let iconSize = max(24, metric.scaledValue(for: 24))
         messageIcon.updateSizeConstraints(to: iconSize)
         downloadIndicator.updateSizeConstraints(to: iconSize)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else { return }
-        updateSize()
     }
 }

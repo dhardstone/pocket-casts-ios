@@ -1,7 +1,7 @@
 import Foundation
 import PocketCastsUtils
 
-public class ServerHelper: NSObject {
+public enum ServerHelper {
     // MARK: Url Helpers
 
     public static func asUrl(_ url: String) -> URL {
@@ -29,17 +29,15 @@ public class ServerHelper: NSObject {
         URL(string: "\(ServerConstants.Urls.discover())images/metadata/\(podcastUuid).json")!
     }
 
-    public static func playerUrl(podcastUuid: String, episodeUuid: String, playedUpTo: Double) -> URL {
-        let urlString = NSString(format: "https://play.pocketcasts.com/web/user/handoff?podcast=%@&episode=%@&t=%1.0lf", podcastUuid, episodeUuid, round(playedUpTo))
-
-        return URL(string: urlString as String)!
-    }
-
     public static func bundleUrl(bundleUuid: String) -> URL {
         URL(string: "\(ServerConstants.Urls.lists())bundle-\(bundleUuid).json")!
     }
 
-    class func decodeRefreshResponse(from data: Data) -> PodcastRefreshResponse {
+    public static func listUrlString(listId: String) -> String {
+        "\(ServerConstants.Urls.lists())\(listId).json"
+    }
+
+    static func decodeRefreshResponse(from data: Data) -> PodcastRefreshResponse {
         do {
             let jsonDecoder = JSONDecoder()
             jsonDecoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -50,24 +48,24 @@ public class ServerHelper: NSObject {
         }
     }
 
-    class func createJsonRequest(url: URL, data: Data, timeout: TimeInterval, cachePolicy: URLRequest.CachePolicy) -> URLRequest {
+    static func createJsonRequest(url: URL, data: Data, timeout: TimeInterval, cachePolicy: URLRequest.CachePolicy) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: ServerConstants.HttpHeaders.accept)
         request.setValue("application/json; charset=UTF8", forHTTPHeaderField: ServerConstants.HttpHeaders.contentType)
-        request.setValue(ServerConfig.shared.syncDelegate?.privateUserAgent(), forHTTPHeaderField: ServerConstants.HttpHeaders.userAgent)
+        request.addUserAgent()
         request.addLocalizationHeaders()
         request.httpBody = data
 
         return request
     }
 
-    class func createJsonRequest<T: Encodable>(url: URL, params: T, timeout: TimeInterval, cachePolicy: URLRequest.CachePolicy) -> URLRequest? {
+    static func createJsonRequest<T: Encodable>(url: URL, params: T, timeout: TimeInterval, cachePolicy: URLRequest.CachePolicy) -> URLRequest? {
         var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: ServerConstants.HttpHeaders.accept)
         request.setValue("application/json; charset=UTF8", forHTTPHeaderField: ServerConstants.HttpHeaders.contentType)
-        request.setValue(ServerConfig.shared.syncDelegate?.privateUserAgent(), forHTTPHeaderField: ServerConstants.HttpHeaders.userAgent)
+        request.addUserAgent()
         request.addLocalizationHeaders()
 
         do {
@@ -81,19 +79,19 @@ public class ServerHelper: NSObject {
         return request
     }
 
-    class func createProtoRequest(url: URL, data: Data) -> URLRequest? {
+    static func createProtoRequest(url: URL, data: Data) -> URLRequest? {
         var request = createEmptyProtoRequest(url: url)
         request?.httpBody = data
 
         return request
     }
 
-    class func createEmptyProtoRequest(url: URL, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy, timeoutInterval: TimeInterval = 15.seconds) -> URLRequest? {
+    static func createEmptyProtoRequest(url: URL, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy, timeoutInterval: TimeInterval = 15.seconds) -> URLRequest? {
         var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: timeoutInterval)
         request.httpMethod = "POST"
         request.addValue("application/octet-stream", forHTTPHeaderField: ServerConstants.HttpHeaders.accept)
         request.setValue("application/octet-stream", forHTTPHeaderField: ServerConstants.HttpHeaders.contentType)
-        request.setValue(ServerConfig.shared.syncDelegate?.privateUserAgent(), forHTTPHeaderField: ServerConstants.HttpHeaders.userAgent)
+        request.addUserAgent()
         request.addLocalizationHeaders()
 
         return request

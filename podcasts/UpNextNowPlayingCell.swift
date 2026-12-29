@@ -2,7 +2,7 @@ import PocketCastsDataModel
 import PocketCastsUtils
 import UIKit
 
-class UpNextNowPlayingCell: ThemeableCell {
+class UpNextNowPlayingCell: ThemeableListCell {
     override var themeOverride: Theme.ThemeType? {
         didSet {
             super.updateColor()
@@ -22,6 +22,7 @@ class UpNextNowPlayingCell: ThemeableCell {
         didSet {
             dateLabel.style = .primaryText02
             dateLabel.font = UIFont.font(ofSize: 12, weight: .semibold, scalingWith: .caption1)
+            dateLabel.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -36,6 +37,7 @@ class UpNextNowPlayingCell: ThemeableCell {
         didSet {
             timeRemainingLabel.style = .primaryText02
             timeRemainingLabel.font = UIFont.font(ofSize: 13, scalingWith: .footnote)
+            timeRemainingLabel.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -43,6 +45,7 @@ class UpNextNowPlayingCell: ThemeableCell {
         didSet {
             episodeTitle.style = .primaryText01
             episodeTitle.font = UIFont.font(ofSize: 15, weight: .medium, scalingWith: .subheadline)
+            episodeTitle.adjustsFontForContentSizeCategory = true
         }
     }
 
@@ -52,13 +55,40 @@ class UpNextNowPlayingCell: ThemeableCell {
 
     @IBOutlet var progressViewWidthConstraint: NSLayoutConstraint!
 
-    private var episode: BaseEpisode? = nil
+    @IBOutlet private var dateLeadingToArtworkConstraint: NSLayoutConstraint!
+    @IBOutlet private var dateTopToBackgroundConstraint: NSLayoutConstraint!
+    @IBOutlet private var artworkCenterYConstraint: NSLayoutConstraint!
+    @IBOutlet private var animationLeadingToTitleConstraint: NSLayoutConstraint!
+    @IBOutlet private var disclosureCenterYConstraint: NSLayoutConstraint!
 
-    override func awakeFromNib() {
-        super.awakeFromNib()
-        style = .primaryUi04
+    private lazy var stackedConstraints: [NSLayoutConstraint] = [
+        dateLabel.leadingAnchor.constraint(equalTo: roundedBackgroundView.leadingAnchor, constant: 12),
+        dateLabel.trailingAnchor.constraint(equalTo: roundedBackgroundView.trailingAnchor, constant: -12),
+        dateLabel.topAnchor.constraint(equalTo: podcastImage.bottomAnchor, constant: 8),
+        podcastImage.topAnchor.constraint(equalTo: roundedBackgroundView.topAnchor, constant: 10),
+        disclosureImageView.centerYAnchor.constraint(equalTo: podcastImage.centerYAnchor)
+    ]
+
+    private lazy var sideBySideConstraints: [NSLayoutConstraint] = [
+        dateLeadingToArtworkConstraint,
+        dateTopToBackgroundConstraint,
+        artworkCenterYConstraint,
+        animationLeadingToTitleConstraint,
+        disclosureCenterYConstraint
+    ]
+
+    private var episode: BaseEpisode? = nil
+    private var progressWidthReference: CGFloat = 0
+
+    override func contentDidLoad() {
+        style = .primaryUi02
+
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: UpNextNowPlayingCell, _) in
+            view.updateSize()
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(progressUpdated), name: Constants.Notifications.playbackProgress, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(progressUpdated), name: Constants.Notifications.chapterSelectionChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updatePlayingAnimation), name: Constants.Notifications.playbackPaused, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updatePlayingAnimation), name: Constants.Notifications.playbackStarted, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateCellForDownloadProgressChange), name: Constants.Notifications.downloadProgress, object: nil)
@@ -73,7 +103,7 @@ class UpNextNowPlayingCell: ThemeableCell {
     }
 
     func populateFrom(episode: BaseEpisode) {
-        self.episode = DataManager.sharedManager.findBaseEpisode(uuid: episode.uuid) // this is a bit hacky, but we're likely to be passed the cached version here from the player, so reload it from the database to get the latest version with the correct download stats
+        self.episode = DataManager.shared.findBaseEpisode(uuid: episode.uuid) // this is a bit hacky, but we're likely to be passed the cached version here from the player, so reload it from the database to get the latest version with the correct download stats
 
         episodeTitle.text = episode.displayableTitle()
 
@@ -100,7 +130,7 @@ class UpNextNowPlayingCell: ThemeableCell {
 
         if let episode {
             duration = episode.duration
-            currentTime = PlaybackManager.shared.currentTime()
+            currentTime = PlaybackManager.shared.currentTime
         }
         else {
             duration = 1
@@ -109,13 +139,14 @@ class UpNextNowPlayingCell: ThemeableCell {
 
         guard duration > 0, currentTime.isFinite else { return }
 
-        let remaining = duration - currentTime
+        let remaining = max(0, duration - currentTime - PlaybackManager.shared.deselectedChapterDuration(after: currentTime))
         timeRemainingLabel.text = L10n.queueTimeRemaining(TimeFormatter.shared.multipleUnitFormattedShortTime(time: remaining))
 
         let percentageLapsed = CGFloat(currentTime / duration)
-        progressViewWidthConstraint.constant = percentageLapsed * roundedBackgroundView.frame.width
+        progressWidthReference = roundedBackgroundView.frame.width
+        progressViewWidthConstraint.constant = percentageLapsed * progressWidthReference
 
-        playingAnimationView.animating = PlaybackManager.shared.playing()
+        playingAnimationView.animating = PlaybackManager.shared.isPlaying
 
         updateDownloadStatus()
 
@@ -127,10 +158,22 @@ class UpNextNowPlayingCell: ThemeableCell {
     }
 
     @objc func updatePlayingAnimation() {
-        playingAnimationView.animating = PlaybackManager.shared.playing()
+        playingAnimationView.animating = PlaybackManager.shared.isPlaying
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        contentView.layoutIfNeeded()
+
+        if progressWidthReference != roundedBackgroundView.frame.width {
+            progressUpdated(animated: false)
+        }
     }
 
     override func prepareForReuse() {
+        super.prepareForReuse()
+
+        progressWidthReference = 0
         progressViewWidthConstraint.constant = 0
         playingAnimationView.animating = false
     }
@@ -138,14 +181,9 @@ class UpNextNowPlayingCell: ThemeableCell {
     override func handleThemeDidChange() {
         super.handleThemeDidChange()
 
-        let activeTheme = themeOverride ?? Theme.sharedTheme.activeTheme
+        let activeTheme = themeOverride ?? Theme.shared.activeTheme
 
-        // Rounded background
-        if activeTheme.isDark {
-            roundedBackgroundView.style = .playerContrast06
-        } else {
-            roundedBackgroundView.style = activeTheme == .contrastLight ? .primaryUi05 : .primaryUi02
-        }
+        roundedBackgroundView.style = activeTheme == .rosé ? .primaryUi02Active : .primaryField01
 
         // Progress view
         if activeTheme == .rosé {
@@ -211,10 +249,10 @@ class UpNextNowPlayingCell: ThemeableCell {
     }
 
     @objc private func updateCellForDownloadProgressChange() {
-        guard let ourEpisode = episode, let _ = DownloadManager.shared.progressManager.progressForEpisode(ourEpisode.uuid) else { return }
+        guard let ourEpisode = episode, let _ = DownloadManager.shared.progressManager.progress(forEpisodeUuid: ourEpisode.uuid) else { return }
 
         if !ourEpisode.downloading() {
-            episode = DataManager.sharedManager.findBaseEpisode(uuid: ourEpisode.uuid)
+            episode = DataManager.shared.findBaseEpisode(uuid: ourEpisode.uuid)
         }
 
         updateDownloadStatus()
@@ -225,7 +263,7 @@ class UpNextNowPlayingCell: ThemeableCell {
         guard let ourEpisode = episode, let uuid = notification.object as? String, ourEpisode.uuid == uuid else { return }
 
         // if it is, reload our episode so we get the latest status for it
-        episode = DataManager.sharedManager.findBaseEpisode(uuid: ourEpisode.uuid)
+        episode = DataManager.shared.findBaseEpisode(uuid: ourEpisode.uuid)
 
         updateDownloadStatus()
     }
@@ -249,13 +287,24 @@ class UpNextNowPlayingCell: ThemeableCell {
 
         updateDownloadStatus()
 
-        episodeTitle.updateNumberOfLines(regular: 1, accessibility: 3)
-        dateLabel.updateNumberOfLines(regular: 1, accessibility: 2)
+        let isAccessibilitySize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        episodeTitle.numberOfLines = isAccessibilitySize ? 3 : 1
+        dateLabel.numberOfLines = isAccessibilitySize ? 2 : 1
+
+        updateLayout()
+        invalidateIntrinsicContentSize()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else { return }
-        updateSize()
+    private func updateLayout() {
+        let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        guard stackedConstraints.first?.isActive != stacked else { return }
+
+        if stacked {
+            NSLayoutConstraint.deactivate(sideBySideConstraints)
+            NSLayoutConstraint.activate(stackedConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(stackedConstraints)
+            NSLayoutConstraint.activate(sideBySideConstraints)
+        }
     }
 }

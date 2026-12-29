@@ -1,13 +1,15 @@
 import UIKit
 
-class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability {
+class ShelfActionsViewController: UIViewController, @MainActor CheckTranscriptAvailability {
     @IBOutlet var actionsTable: UITableView! {
         didSet {
             registerCells()
             actionsTable.isScrollEnabled = true
             actionsTable.backgroundView = nil
 
-            actionsTable.separatorColor = AppTheme.tableDividerColor(for: .dark)
+            actionsTable.separatorColor = LiquidGlass.isEnabled ? .separator : AppTheme.tableDividerColor(for: .dark)
+            let inset: CGFloat = LiquidGlass.isEnabled ? 0.5 : 0
+            actionsTable.directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
             actionsTable.indicatorStyle = AppTheme.indicatorStyle()
 
             actionsTable.rowHeight = UITableView.automaticDimension
@@ -44,6 +46,7 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
     @IBOutlet var actionButton: ThemeableUIButton! {
         didSet {
             actionButton.style = .playerContrast01
+            actionButton.setTitle(L10n.edit, for: .normal)
             actionButton.titleLabel?.font = UIFont.font(ofSize: 17, weight: .semibold, scalingWith: .title1)
             actionButton.titleLabel?.adjustsFontForContentSizeCategory = true
         }
@@ -72,6 +75,9 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
 
         Analytics.track(.playerShelfOverflowMenuShown)
 
+        if LiquidGlass.isEnabled {
+            overrideUserInterfaceStyle = .dark
+        }
         reloadActions()
         updateColors()
 
@@ -84,6 +90,10 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+
+        if modalPresentationStyle == .popover {
+            setPreferredSize(animated: false)
+        }
 
         highlightAddBookmarksIfNeeded()
     }
@@ -101,13 +111,14 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
     @IBAction func doneTapped(_ sender: UIButton) {
         if actionsTable.isEditing {
             Analytics.track(.playerShelfOverflowMenuRearrangeFinished)
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.playerActionsUpdated)
+            NotificationCenter.default.post(name: Constants.Notifications.playerActionsUpdated, object: nil)
             dismiss(animated: true, completion: nil)
             return
         }
 
         actionsTable.isEditing = true
-        actionsTable.reloadData()
+        isModalInPresentation = true
+        updateColors()
         actionsTable.isScrollEnabled = true
 
         sender.setTitle(L10n.done, for: .normal)
@@ -135,7 +146,9 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
 
     private func setPreferredSize(animated: Bool) {
         let newSize: CGSize
-        if actionsTable.isEditing {
+        if modalPresentationStyle == .popover {
+            newSize = popoverContentSize()
+        } else if actionsTable.isEditing {
             newSize = view.systemLayoutSizeFitting(UIView.layoutFittingExpandedSize)
         } else {
             let baseSize = view.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
@@ -152,6 +165,24 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
         }
     }
 
+    private func popoverContentSize() -> CGSize {
+        let width: CGFloat = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 540 : 400
+        dragHandle.isHidden = true
+        actionsTable.contentInsetAdjustmentBehavior = .never
+
+        let frame = view.frame
+        view.frame.size = CGSize(width: width, height: 4000)
+        view.layoutIfNeeded()
+        actionsTable.layoutIfNeeded()
+        let lastSection = actionsTable.numberOfSections - 1
+        let lastRow = actionsTable.numberOfRows(inSection: lastSection) - 1
+        let contentHeight = lastRow >= 0 ? actionsTable.rectForRow(at: IndexPath(row: lastRow, section: lastSection)).maxY : actionsTable.contentSize.height
+        let height = headingView.bounds.height + contentHeight
+        view.frame = frame
+
+        return CGSize(width: width, height: height)
+    }
+
     private func reloadActions() {
         allActions = Settings.playerActions()
         updateAvailableActions()
@@ -160,22 +191,23 @@ class ShelfActionsViewController: UIViewController, CheckTranscriptAvailability 
     }
 
     @objc private func updateColors() {
-        view.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        actionsTable.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        headingView.backgroundColor = PlayerColorHelper.playerBackgroundColor02()
+        let isFullHeightSheet = actionsTable.isEditing && modalPresentationStyle != .popover
+        view.backgroundColor = LiquidGlass.isEnabled && isFullHeightSheet ? .systemBackground : PlayerColorHelper.sheetBackgroundColor
+        actionsTable.backgroundColor = PlayerColorHelper.sheetContentBackgroundColor
+        headingView.backgroundColor = PlayerColorHelper.sheetHeaderColor
         actionsTable.reloadData()
     }
 
     @objc private func episodeTranscriptAvailabilityChanged(notification: NSNotification) {
         guard let episodeUuid = notification.userInfo?["episodeUuid"] as? String,
               notification.userInfo?["isAvailable"] as? Bool != nil,
-              episodeUuid == PlaybackManager.shared.currentEpisode()?.uuid else {
+              episodeUuid == PlaybackManager.shared.currentEpisode?.uuid else {
             return
         }
     }
 
     func updateAvailableActions() {
-        guard let episode = PlaybackManager.shared.currentEpisode() else { return }
+        guard let episode = PlaybackManager.shared.currentEpisode else { return }
 
         let availableActions = allActions.filter { $0.canBePerformedOn(episode: episode) }
         let slice = availableActions[Constants.Limits.maxShelfActions ..< availableActions.count]

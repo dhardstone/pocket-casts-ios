@@ -7,6 +7,8 @@ class InformationalModalViewModel: NSObject, OnboardingModel {
 
     func didAppear() {
         Analytics.track(.informationalModalViewShowed)
+        // Reset the cadence clock only once the modal actually appears, not at navigation time.
+        Settings.encourageAccountCreationReferenceDate = Date()
         pageDidChange(0)
     }
 
@@ -40,8 +42,9 @@ class InformationalModalViewModel: NSObject, OnboardingModel {
     }
 
     private func pushOnboarding() {
-        let controller = OnboardingFlow.shared.begin(flow: FeatureFlag.newOnboardingAccountCreation.enabled ? .loggedOut : .initialOnboarding, in: navigationController, source: .unknown)
-        navigationController?.pushViewController(controller, animated: true)
+        guard let navigationController else { return }
+        let controller = OnboardingFlow.shared.begin(flow: .loggedOut, in: navigationController, source: .encourageAccountCreation, traitCollection: navigationController.traitCollection)
+        navigationController.pushViewController(controller, animated: true)
     }
 
     private func cardName(from index: Int) -> String? {
@@ -57,15 +60,16 @@ class InformationalModalViewModel: NSObject, OnboardingModel {
         }
     }
 
-    static func makeController() -> UINavigationController {
+    static func makeController(traitCollection: UITraitCollection) -> UINavigationController {
         let viewModel = InformationalModalViewModel()
+        let modalPresentationStyle: UIModalPresentationStyle = traitCollection.horizontalSizeClass == .regular && traitCollection.verticalSizeClass == .regular ? .formSheet : .fullScreen
 
-        let view = InformationalModalView(viewModel: viewModel)
+        let view = InformationalModalView(viewModel: viewModel, isFormSheet: modalPresentationStyle == .formSheet)
         let controller = InformationalModalHostingController(rootView: view.setupDefaultEnvironment())
         controller.viewModel = viewModel
 
         let navController = UINavigationController(rootViewController: controller)
-        navController.modalPresentationStyle = UIDevice.current.isiPad() ? .formSheet : .fullScreen
+        navController.modalPresentationStyle = modalPresentationStyle
         viewModel.navigationController = navController
 
         return  navController
@@ -81,8 +85,6 @@ fileprivate class InformationalModalHostingController<Content>: OnboardingHostin
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         guard let viewModel = viewModel as? InformationalModalViewModel else { return }
-
-        Settings.hasShownInformationalViewModal = true
 
         let imageView = ThemeableImageView(frame: .zero)
         imageView.imageNameFunc = AppTheme.pcLogoSmallHorizontalForBackgroundImageName

@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 @testable import podcasts
 import PocketCastsDataModel
 import PocketCastsServer
@@ -16,13 +17,13 @@ final class EpisodeManagerTests: DBTestCase {
         episode.episodeStatus = DownloadStatus.notDownloaded.rawValue
 
         // When: Calling urlForEpisode with streamingOnly: false
-        let localUrl = EpisodeManager.urlForEpisode(episode, streamingOnly: false)
+        let localUrl = EpisodeManager.url(for: episode, streamingOnly: false)
 
         // Then: Should return streaming URL (no local content available)
         XCTAssertEqual(localUrl?.absoluteString, "https://example.com/remote-podcast.mp3", "Should return streaming URL when no local content")
 
         // When: Calling urlForEpisode with streamingOnly: true
-        let streamingUrl = EpisodeManager.urlForEpisode(episode, streamingOnly: true)
+        let streamingUrl = EpisodeManager.url(for: episode, streamingOnly: true)
 
         // Then: Should return the same streaming URL
         XCTAssertEqual(streamingUrl?.absoluteString, "https://example.com/remote-podcast.mp3", "Should return streaming URL when streamingOnly is true")
@@ -45,7 +46,7 @@ final class EpisodeManagerTests: DBTestCase {
         }
 
         // When: Calling urlForEpisode with streamingOnly: true
-        let streamingUrl = EpisodeManager.urlForEpisode(userEpisode, streamingOnly: true)
+        let streamingUrl = EpisodeManager.url(for: userEpisode, streamingOnly: true)
 
         // Then: Should return API URL for user episodes
         let expectedUrl = "\(ServerConstants.Urls.api())files/url/user-episode-abc?token=mock-token-123"
@@ -60,7 +61,7 @@ final class EpisodeManagerTests: DBTestCase {
         episode.episodeStatus = DownloadStatus.notDownloaded.rawValue
 
         // When: Calling urlForEpisode
-        let url = EpisodeManager.urlForEpisode(episode, streamingOnly: true)
+        let url = EpisodeManager.url(for: episode, streamingOnly: true)
 
         // Then: Should return nil
         XCTAssertNil(url, "Should return nil for episodes with no valid URL")
@@ -77,7 +78,7 @@ final class EpisodeManagerTests: DBTestCase {
         episode.episodeStatus = DownloadStatus.notDownloaded.rawValue
 
         // When: Calling urlForEpisode with streamingOnly: true
-        let streamingUrl = EpisodeManager.urlForEpisode(episode, streamingOnly: true)
+        let streamingUrl = EpisodeManager.url(for: episode, streamingOnly: true)
 
         // Then: Should return streaming URL that Chromecast can access
         XCTAssertNotNil(streamingUrl, "Should return a valid URL")
@@ -107,8 +108,8 @@ final class EpisodeManagerTests: DBTestCase {
         episode2.episodeStatus = DownloadStatus.notDownloaded.rawValue
 
         // When: Calling urlForEpisode with different streamingOnly values
-        let url1 = EpisodeManager.urlForEpisode(episode1, streamingOnly: false)
-        let url2 = EpisodeManager.urlForEpisode(episode2, streamingOnly: true)
+        let url1 = EpisodeManager.url(for: episode1, streamingOnly: false)
+        let url2 = EpisodeManager.url(for: episode2, streamingOnly: true)
 
         // Then: Both should return streaming URLs since episodes are not downloaded
         XCTAssertEqual(url1?.absoluteString, "https://cdn.example.com/episode1.mp3", "Should return streaming URL")
@@ -136,7 +137,7 @@ final class EpisodeManagerTests: DBTestCase {
         }
 
         // When: Calling urlForEpisode
-        let url = EpisodeManager.urlForEpisode(userEpisode, streamingOnly: true)
+        let url = EpisodeManager.url(for: userEpisode, streamingOnly: true)
 
         // Then: Should return nil since no token available
         XCTAssertNil(url, "Should return nil when no sync token available for user episode")
@@ -206,158 +207,170 @@ final class EpisodeManagerTests: DBTestCase {
       XCTAssertTrue(FileManager.default.fileExists(atPath: recentFilePath), "Recent file should be kept")
     }
 
-    // MARK: - reconcileDownloadedFiles Tests
+    // MARK: - Downloaded media identity and reconciliation
 
-    private func makeDownloadedEpisode(contentType: String, status: DownloadStatus = .downloaded) -> Episode {
-        let episode = Episode()
-        episode.uuid = UUID().uuidString
-        episode.podcastUuid = podcast.uuid
-        episode.podcast_id = podcast.id
-        episode.contentType = contentType
-        episode.episodeStatus = status.rawValue
-        dataManager.save(episode: episode)
-        return episode
+    private func makeMediaEpisode(contentType: String, status: DownloadStatus = .downloaded) -> Episode {
+        let value = Episode()
+        value.uuid = UUID().uuidString
+        value.podcastUuid = podcast.uuid
+        value.podcast_id = podcast.id
+        value.contentType = contentType
+        value.episodeStatus = status.rawValue
+        value.downloadUrl = "https://example.com/episode.mp3"
+        value.hlsUrl = "https://example.com/stream.m3u8"
+        dataManager.save(episode: value)
+        return value
     }
 
-    private func createFile(atPath path: String, ageInHours: Double = 2) throws {
-        FileManager.default.createFile(atPath: path, contents: Data("test".utf8))
-        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-ageInHours.hours)], ofItemAtPath: path)
+    private func mediaPath(_ uuid: String, fileExtension ext: String, folder: String) -> String {
+        (folder as NSString).appendingPathComponent(uuid + "." + ext)
     }
 
-    func testReconcileRemovesFileWithNoMatchingEpisode() throws {
-        let orphanPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(UUID().uuidString).mp3")
-        try createFile(atPath: orphanPath)
-
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanPath), "A file no episode references should be removed")
+    private func makeSilentWav(at path: String, aged: Bool = true) throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 800))
+        buffer.frameLength = 800
+        if let samples = buffer.floatChannelData?[0] {
+            for i in 0..<Int(buffer.frameLength) { samples[i] = 0 }
+        }
+        let url = URL(fileURLWithPath: path)
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        if aged {
+            try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: path)
+        }
     }
 
-    func testReconcileLeavesRecentFilesAlone() throws {
-        let recentOrphanPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(UUID().uuidString).mp3")
-        try createFile(atPath: recentOrphanPath, ageInHours: 0)
-        defer { try? FileManager.default.removeItem(atPath: recentOrphanPath) }
+    func testMetadataDriftPreservesPlayableFileAndOfflineSource() throws {
+        try FeatureFlagOverrideStore().override(.reconcileDownloadedFiles, withValue: true)
+        try FeatureFlagOverrideStore().override(.hls, withValue: true)
+        let episode = makeMediaEpisode(contentType: "video/mp4")
+        let path = mediaPath(episode.uuid, fileExtension: "wav", folder: downloadManager.podcastsDirectory)
+        try makeSilentWav(at: path)
+        defer { try? FileManager.default.removeItem(atPath: path) }
 
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: recentOrphanPath), "Recently written files should not be touched, they could be part of an in-flight download")
+        XCTAssertEqual(downloadManager.path(for: episode), path)
+        XCTAssertTrue(episode.downloaded(pathFinder: downloadManager))
+        XCTAssertEqual(EpisodeManager.url(for: episode), URL(fileURLWithPath: path))
+        XCTAssertFalse(EpisodeManager.willPlayViaHLS(episode))
+        XCTAssertEqual(EpisodeManager.url(for: episode, streamingOnly: true)?.absoluteString, episode.hlsUrl)
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        XCTAssertEqual(file.length, 800, "The original media must remain readable, not just be renamed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: downloadManager.canonicalPath(for: episode)))
     }
 
-    func testReconcileHealsFileWhoseExpectedNameDrifted() throws {
-        // Given: an episode downloaded as an mp3, whose content type later changed to video/mp4
-        // (eg. the server started reporting a different Content-Type and MetadataTask updated the episode)
-        let testEpisode = makeDownloadedEpisode(contentType: "video/mp4")
-        let oldPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp3")
-        let expectedPath = downloadManager.pathForEpisode(testEpisode)
-        try createFile(atPath: oldPath)
-        defer { try? FileManager.default.removeItem(atPath: expectedPath) }
-
-        XCTAssertFalse(testEpisode.downloaded(pathFinder: downloadManager), "Sanity check: the app can't see the file under its old name")
-
-        // When
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        // Then: the file should be renamed back to the path the app derives, making it visible again
-        XCTAssertFalse(FileManager.default.fileExists(atPath: oldPath), "The drifted file should be renamed")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath), "The file should now live at the expected path")
-        XCTAssertTrue(testEpisode.downloaded(pathFinder: downloadManager), "The episode should be seen as downloaded again")
+    func testBufferedMediaRetainsActualExtensionWhenPromoted() throws {
+        try FeatureFlagOverrideStore().override(.reconcileDownloadedFiles, withValue: true)
+        let episode = makeMediaEpisode(contentType: "video/mp4", status: .downloadedForStreaming)
+        let source = mediaPath(episode.uuid, fileExtension: "wav", folder: downloadManager.streamingBufferDirectory)
+        let destination = mediaPath(episode.uuid, fileExtension: "wav", folder: downloadManager.podcastsDirectory)
+        try makeSilentWav(at: source)
+        defer {
+            try? FileManager.default.removeItem(atPath: source)
+            try? FileManager.default.removeItem(atPath: destination)
+        }
+        XCTAssertEqual(downloadManager.streamingBufferPath(for: episode), source)
+        downloadManager.moveBufferedEpisodeCacheToEpisodeFile(episode: episode)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination))
+        XCTAssertEqual(downloadManager.path(for: episode), destination)
+        XCTAssertEqual(try AVAudioFile(forReading: URL(fileURLWithPath: destination)).length, 800)
     }
 
-    func testReconcileRemovesStaleCopyWhenCurrentDownloadExists() throws {
-        // Given: a downloaded episode with a healthy file, plus a stale copy under an old extension
-        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3")
-        let expectedPath = downloadManager.pathForEpisode(testEpisode)
-        let stalePath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp4")
-        try createFile(atPath: expectedPath)
-        try createFile(atPath: stalePath)
-        defer { try? FileManager.default.removeItem(atPath: expectedPath) }
-
-        // When
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        // Then
-        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath), "The healthy file should be kept")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePath), "The stale copy should be removed")
+    func testAmbiguousVariantsAreNotArbitrarilySelected() throws {
+        try FeatureFlagOverrideStore().override(.reconcileDownloadedFiles, withValue: true)
+        let episode = makeMediaEpisode(contentType: "video/mp4")
+        let paths = ["mp3", "wav"].map { mediaPath(episode.uuid, fileExtension: $0, folder: downloadManager.podcastsDirectory) }
+        for path in paths { try Data([1, 2, 3]).write(to: URL(fileURLWithPath: path)) }
+        defer { for path in paths { try? FileManager.default.removeItem(atPath: path) } }
+        episode.sizeInBytes = 0
+        XCTAssertEqual(downloadManager.path(for: episode), downloadManager.canonicalPath(for: episode))
+        XCTAssertTrue(paths.allSatisfy { FileManager.default.fileExists(atPath: $0) })
     }
 
-    func testReconcileRemovesFileLeftBehindByFailedDownload() throws {
-        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3", status: .downloadFailed)
-        let filePath = downloadManager.pathForEpisode(testEpisode)
-        try createFile(atPath: filePath)
+    func testReconciliationOnlyRemovesProvenStaleMediaAndPreservesSidecars() throws {
+        try FeatureFlagOverrideStore().override(.reclaimUnreferencedMediaFiles, withValue: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let buffer = root.appendingPathComponent("buffer")
+        try FileManager.default.createDirectory(at: buffer, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloaded = makeMediaEpisode(contentType: "audio/wav")
+        let streamed = makeMediaEpisode(contentType: "audio/wav", status: .downloadedForStreaming)
+        let current = mediaPath(downloaded.uuid, fileExtension: "wav", folder: root.path)
+        let streaming = mediaPath(streamed.uuid, fileExtension: "wav", folder: buffer.path)
+        try makeSilentWav(at: current)
+        try makeSilentWav(at: streaming)
+        downloaded.sizeInBytes = try XCTUnwrap(FileManager.default.fileSize(of: URL(fileURLWithPath: current)))
+        dataManager.save(episode: downloaded)
 
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
+        let oldVariant = mediaPath(downloaded.uuid, fileExtension: "mp3", folder: root.path)
+        let orphan = mediaPath(UUID().uuidString, fileExtension: "wav", folder: root.path)
+        let recent = mediaPath(UUID().uuidString, fileExtension: "wav", folder: root.path)
+        let sidecars = [
+            root.appendingPathComponent(downloaded.uuid + ".ref.fp.json").path,
+            buffer.appendingPathComponent(streamed.uuid + ".map.fp.json").path
+        ]
+        for path in [oldVariant, orphan] + sidecars {
+            try Data([1, 2, 3]).write(to: URL(fileURLWithPath: path))
+            try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: path)
+        }
+        try makeSilentWav(at: recent, aged: false)
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: filePath), "A file for an episode the database says isn't downloaded is invisible to the app and should be removed")
+        EpisodeManager.reconcileDownloadedFiles(downloadFolder: root.path, bufferFolder: buffer.path, dataManager: dataManager, downloadManager: downloadManager)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldVariant))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan))
+        for path in [current, streaming, recent] + sidecars {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path), "Should keep \(path)")
+        }
     }
 
-    func testReconcileLeavesUserEpisodeFilesAlone() throws {
-        // User files are imported keeping the extension of the original file, so their names can't be
-        // validated against fileExtension()
-        let userEpisode = UserEpisode()
-        userEpisode.uuid = UUID().uuidString
-        userEpisode.episodeStatus = DownloadStatus.downloaded.rawValue
-        userEpisode.fileType = "audio/mp3"
-        userEpisode.addedDate = Date()
-        dataManager.save(episode: userEpisode)
-
-        let filePath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(userEpisode.uuid).wav")
-        try createFile(atPath: filePath)
-        defer { try? FileManager.default.removeItem(atPath: filePath) }
-
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: filePath), "User episode files should never be touched")
+    func testReconciliationPreservesKnownAmbiguousAndActiveFiles() throws {
+        try FeatureFlagOverrideStore().override(.reclaimUnreferencedMediaFiles, withValue: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let buffer = root.appendingPathComponent("buffer")
+        try FileManager.default.createDirectory(at: buffer, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ambiguous = makeMediaEpisode(contentType: "video/mp4", status: .notDownloaded)
+        let active = makeMediaEpisode(contentType: "audio/wav", status: .downloading)
+        active.downloadTaskId = active.uuid
+        dataManager.save(episode: active)
+        let user = UserEpisode()
+        user.uuid = UUID().uuidString
+        user.episodeStatus = DownloadStatus.downloaded.rawValue
+        user.fileType = "audio/mp3"
+        user.addedDate = Date()
+        dataManager.save(episode: user)
+        let paths = [ambiguous.uuid, active.uuid, user.uuid].map { mediaPath($0, fileExtension: "wav", folder: root.path) }
+        for path in paths { try makeSilentWav(at: path) }
+        EpisodeManager.reconcileDownloadedFiles(downloadFolder: root.path, bufferFolder: buffer.path, dataManager: dataManager, downloadManager: downloadManager)
+        XCTAssertTrue(paths.allSatisfy { FileManager.default.fileExists(atPath: $0) })
     }
 
-    func testReconcileSkipsEpisodesWithInFlightDownloads() throws {
-        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3", status: .downloading)
-        testEpisode.downloadTaskId = testEpisode.uuid
-        dataManager.save(episode: testEpisode)
-
-        let filePath = downloadManager.pathForEpisode(testEpisode)
-        try createFile(atPath: filePath)
-        defer { try? FileManager.default.removeItem(atPath: filePath) }
-
-        EpisodeManager.reconcileDownloadedFiles(dataManager: dataManager, downloadManager: downloadManager)
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: filePath), "Episodes with in-flight downloads should not be touched")
+    func testUnreferencedMediaRequiresOptIn() throws {
+        try FeatureFlagOverrideStore().override(.reclaimUnreferencedMediaFiles, withValue: false)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = mediaPath(UUID().uuidString, fileExtension: "wav", folder: root.path)
+        try makeSilentWav(at: path)
+        EpisodeManager.reconcileDownloadedFiles(downloadFolder: root.path, bufferFolder: root.path, dataManager: dataManager, downloadManager: downloadManager)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
     }
 
-    func testCleanUpStaleSystemDownloadFilesRemovesOldPartials() throws {
-        let folder = NSTemporaryDirectory() + UUID().uuidString
-        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: folder) }
-
-        let stalePartial = (folder as NSString).appendingPathComponent("CFNetworkDownload_abc123.tmp")
-        let activePartial = (folder as NSString).appendingPathComponent("CFNetworkDownload_def456.tmp")
-        let unrelatedFile = (folder as NSString).appendingPathComponent("something_else.tmp")
-        FileManager.default.createFile(atPath: stalePartial, contents: Data("stale".utf8))
-        FileManager.default.createFile(atPath: activePartial, contents: Data("active".utf8))
-        FileManager.default.createFile(atPath: unrelatedFile, contents: Data("other".utf8))
-        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: stalePartial)
-        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8.days)], ofItemAtPath: unrelatedFile)
-
-        EpisodeManager.cleanUpStaleSystemDownloadFiles(extraFolders: [folder])
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePartial), "Week-old URLSession partials should be removed")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: activePartial), "Recent partials could still be downloading and should be kept")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedFile), "Files that aren't URLSession partials should be left alone")
-    }
-
-    func testDeleteDownloadedFilesRemovesDriftedVariants() throws {
-        // Given: a downloaded episode whose file exists under both its current and an older extension
-        let testEpisode = makeDownloadedEpisode(contentType: "audio/mp3")
-        let currentPath = downloadManager.pathForEpisode(testEpisode)
-        let driftedPath = (downloadManager.podcastsDirectory as NSString).appendingPathComponent("\(testEpisode.uuid).mp4")
-        try createFile(atPath: currentPath)
-        try createFile(atPath: driftedPath)
-
-        // When: the user deletes the download
-        EpisodeManager.deleteDownloadedFiles(episode: testEpisode)
-
-        // Then: both copies should be gone
-        XCTAssertFalse(FileManager.default.fileExists(atPath: currentPath), "The current file should be removed")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: driftedPath), "The drifted copy should be removed too")
+    func testExplicitDeleteRemovesAllMediaVariants() throws {
+        try FeatureFlagOverrideStore().override(.reconcileDownloadedFiles, withValue: true)
+        let episode = makeMediaEpisode(contentType: "video/mp4")
+        let paths = [
+            mediaPath(episode.uuid, fileExtension: "wav", folder: downloadManager.podcastsDirectory),
+            mediaPath(episode.uuid, fileExtension: "mp3", folder: downloadManager.streamingBufferDirectory),
+            mediaPath(episode.uuid, fileExtension: "m4a", folder: downloadManager.tempDownloadFolder)
+        ]
+        for path in paths { try Data([1, 2, 3]).write(to: URL(fileURLWithPath: path)) }
+        defer { for path in paths { try? FileManager.default.removeItem(atPath: path) } }
+        EpisodeManager.deleteDownloadedFiles(episode: episode, dataManager: dataManager)
+        XCTAssertTrue(paths.allSatisfy { !FileManager.default.fileExists(atPath: $0) })
     }
 
     // MARK: - HLS streaming
@@ -376,37 +389,37 @@ final class EpisodeManagerTests: DBTestCase {
         return episode
     }
 
-    func testIsStreamingHLSWhenFlagEnabledAndHlsUrlPresent() throws {
+    func testHasHLSStreamWhenFlagEnabledAndHlsUrlPresent() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
-        XCTAssertTrue(EpisodeManager.isStreamingHLS(makeStreamingHLSEpisode()))
+        XCTAssertTrue(EpisodeManager.hasHLSStream(makeStreamingHLSEpisode()))
     }
 
-    func testIsNotStreamingHLSWhenFlagDisabled() throws {
+    func testDoesNotHaveHLSStreamWhenFlagDisabled() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: false)
-        XCTAssertFalse(EpisodeManager.isStreamingHLS(makeStreamingHLSEpisode()))
+        XCTAssertFalse(EpisodeManager.hasHLSStream(makeStreamingHLSEpisode()))
     }
 
-    func testIsNotStreamingHLSWhenHlsUrlMissingOrEmpty() throws {
+    func testDoesNotHaveHLSStreamWhenHlsUrlMissingOrEmpty() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
 
         let noHls = makeStreamingHLSEpisode()
         noHls.hlsUrl = nil
-        XCTAssertFalse(EpisodeManager.isStreamingHLS(noHls))
+        XCTAssertFalse(EpisodeManager.hasHLSStream(noHls))
 
         let emptyHls = makeStreamingHLSEpisode()
         emptyHls.hlsUrl = ""
-        XCTAssertFalse(EpisodeManager.isStreamingHLS(emptyHls))
+        XCTAssertFalse(EpisodeManager.hasHLSStream(emptyHls))
     }
 
-    func testIsNotStreamingHLSForUserEpisode() throws {
+    func testDoesNotHaveHLSStreamForUserEpisode() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
-        XCTAssertFalse(EpisodeManager.isStreamingHLS(UserEpisode()))
+        XCTAssertFalse(EpisodeManager.hasHLSStream(UserEpisode()))
     }
 
     func testUrlForEpisodeStreamsHLSWhenAvailableAndFlagEnabled() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
 
-        let url = EpisodeManager.urlForEpisode(makeStreamingHLSEpisode())
+        let url = EpisodeManager.url(for: makeStreamingHLSEpisode())
 
         XCTAssertEqual(url?.absoluteString, "https://example.com/stream.m3u8", "Should stream the HLS url when available")
     }
@@ -414,7 +427,7 @@ final class EpisodeManagerTests: DBTestCase {
     func testUrlForEpisodeStreamsHLSWhenStreamingOnly() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
 
-        let url = EpisodeManager.urlForEpisode(makeStreamingHLSEpisode(), streamingOnly: true)
+        let url = EpisodeManager.url(for: makeStreamingHLSEpisode(), streamingOnly: true)
 
         XCTAssertEqual(url?.absoluteString, "https://example.com/stream.m3u8", "Should stream the HLS url when available")
     }
@@ -422,7 +435,7 @@ final class EpisodeManagerTests: DBTestCase {
     func testUrlForEpisodeUsesProgressiveWhenHLSFlagDisabled() throws {
         try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: false)
 
-        let url = EpisodeManager.urlForEpisode(makeStreamingHLSEpisode())
+        let url = EpisodeManager.url(for: makeStreamingHLSEpisode())
 
         XCTAssertEqual(url?.absoluteString, "https://example.com/episode.mp3", "Should fall back to the progressive file when the flag is off")
     }
@@ -433,8 +446,74 @@ final class EpisodeManagerTests: DBTestCase {
         let episode = makeStreamingHLSEpisode()
         episode.hlsUrl = nil
 
-        let url = EpisodeManager.urlForEpisode(episode)
+        let url = EpisodeManager.url(for: episode)
 
         XCTAssertEqual(url?.absoluteString, "https://example.com/episode.mp3", "Should use the progressive file when there is no HLS url")
+    }
+
+    // MARK: - isVideo
+
+    private func makeVideoEpisode() -> Episode {
+        let episode = Episode()
+        episode.uuid = "video-episode"
+        episode.fileType = "video/mp4"
+        return episode
+    }
+
+    func testIsVideoForNativeVideoPodcastWhenHLSFlagDisabled() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: false)
+        XCTAssertTrue(EpisodeManager.isVideo(makeVideoEpisode()), "A native video podcast should be treated as video regardless of the HLS flag")
+    }
+
+    func testIsVideoForHLSStreamWhenFlagEnabled() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
+        XCTAssertTrue(EpisodeManager.isVideo(makeStreamingHLSEpisode()), "An episode with a usable HLS stream should be treated as video")
+    }
+
+    func testIsNotVideoForHLSStreamWhenFlagDisabled() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: false)
+        XCTAssertFalse(EpisodeManager.isVideo(makeStreamingHLSEpisode()), "An audio episode should not be treated as video when the HLS flag is off")
+    }
+
+    func testIsNotVideoForAudioEpisodeWithoutHLS() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
+
+        let episode = makeStreamingHLSEpisode()
+        episode.hlsUrl = nil
+
+        XCTAssertFalse(EpisodeManager.isVideo(episode), "A plain audio episode should not be treated as video")
+    }
+
+    func testIsNotVideoForDownloadedHLSEpisode() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
+
+        let episode = makeStreamingHLSEpisode()
+        episode.episodeStatus = DownloadStatus.downloaded.rawValue
+        createDownloadedFile(for: episode)
+        defer { removeDownloadedFile(for: episode) }
+
+        XCTAssertFalse(EpisodeManager.isVideo(episode), "A downloaded episode plays its local audio file, so it should not be shown as video")
+    }
+
+    func testIsVideoForDownloadedNativeVideoPodcast() throws {
+        try FeatureFlagOverrideStore().override(FeatureFlag.hls, withValue: true)
+
+        let episode = makeVideoEpisode()
+        episode.episodeStatus = DownloadStatus.downloaded.rawValue
+        createDownloadedFile(for: episode)
+        defer { removeDownloadedFile(for: episode) }
+
+        XCTAssertTrue(EpisodeManager.isVideo(episode), "A downloaded video podcast still plays video from its local file")
+    }
+
+    private func createDownloadedFile(for episode: Episode) {
+        let path = DownloadManager.shared.path(for: episode)
+        let directory = (path as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: path, contents: Data())
+    }
+
+    private func removeDownloadedFile(for episode: Episode) {
+        try? FileManager.default.removeItem(atPath: DownloadManager.shared.path(for: episode))
     }
 }

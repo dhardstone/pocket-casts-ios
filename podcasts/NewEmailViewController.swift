@@ -25,11 +25,7 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
         didSet {
             nextButton.isEnabled = false
             nextButton.buttonStyle = .primaryInteractive01Disabled
-            if FeatureFlag.newOnboardingAccountCreation.enabled {
-                nextButton.setTitle(L10n.createAccount, for: .normal)
-            } else {
-                nextButton.setTitle(L10n.next, for: .normal)
-            }
+            nextButton.setTitle(L10n.createAccount, for: .normal)
             nextButton.titleLabel?.adjustsFontForContentSizeCategory = true
             nextButton.titleLabel?.numberOfLines = 0
 
@@ -80,10 +76,10 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
     @IBOutlet var showPasswordButton: UIButton! {
         didSet {
             showPasswordButton.tintColor = ThemeColor.primaryIcon03()
+            showPasswordButton.accessibilityLabel = L10n.signInHidePasswordLabel
         }
     }
 
-    @IBOutlet var nextButtonBottomConstraint: NSLayoutConstraint!
     @IBOutlet var activityIndicator: UIActivityIndicatorView! {
         didSet {
             activityIndicator.hidesWhenStopped = true
@@ -102,24 +98,15 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
         }
     }
 
-    weak var accountUpdatedDelegate: AccountUpdatedDelegate?
-
     override func viewDidLoad() {
         super.viewDidLoad()
         title = L10n.createAccount
         activityIndicator.isHidden = true
-        let backImage: UIImage?
-        if FeatureFlag.newOnboardingAccountCreation.enabled {
-            backImage = UIImage(systemName: "chevron.backward", withConfiguration: UIImage.SymbolConfiguration(textStyle: UIFont.TextStyle(rawValue: "UICTFontTextStyleEmphasizedBody"), scale: .default))
-        } else {
-            backImage = UIImage(named: "nav-back")
-        }
-        navigationItem.leftBarButtonItem = UIBarButtonItem(image: backImage, style: .done, target: self, action: #selector(backTapped))
+        let backImage = UIImage(systemName: "chevron.backward", withConfiguration: UIImage.SymbolConfiguration(textStyle: UIFont.TextStyle(rawValue: "UICTFontTextStyleEmphasizedBody"), scale: .default))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(image: backImage, style: .plain, target: self, action: #selector(backTapped))
         navigationController?.navigationBar.setValue(true, forKey: "hidesShadow")
 
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide), name: UIResponder.keyboardWillHideNotification, object: nil)
-        originalButtonConstant = nextButtonBottomConstraint.constant
+        view.keyboardLayoutGuide.topAnchor.constraint(equalTo: nextButton.bottomAnchor, constant: 16).isActive = true
 
         updateButtonState()
 
@@ -137,8 +124,6 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
         emailField?.delegate = nil
         passwordField?.removeTarget(self, action: #selector(passwordFieldDidChange), for: .editingChanged)
         passwordField?.delegate = nil
-
-        NotificationCenter.default.removeObserver(self)
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -168,13 +153,15 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
         passwordField.isSecureTextEntry.toggle()
         if passwordField.isSecureTextEntry {
             showPasswordButton.setImage(UIImage(named: "eye-crossed"), for: .normal)
+            showPasswordButton.accessibilityLabel = L10n.signInHidePasswordLabel
         } else {
             showPasswordButton.setImage(UIImage(named: "eye"), for: .normal)
+            showPasswordButton.accessibilityLabel = L10n.signInShowPasswordLabel
         }
     }
 
     private func startRegister(_ username: String, password: String) {
-        Analytics.track(.createAccountNextButtonTapped)
+        OnboardingFlow.shared.track(.createAccountNextButtonTapped)
 
         passwordBorderView.layer.borderColor = ThemeColor.primaryUi05().cgColor
         contentView.alpha = 0.3
@@ -206,8 +193,6 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
 
                 SyncManager.syncReason = .accountCreated
                 RefreshManager.shared.refreshPodcasts(forceEvenIfRefreshedRecently: true)
-
-                Settings.setLoginDetailsUpdated()
 
                 // Let a delegate decide what to do next
                 if let delegate = self.delegate {
@@ -242,13 +227,15 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
         ServerSettings.saveSyncingPassword(password)
 
         // we've signed in, set all our existing podcasts to be non synced
-        DataManager.sharedManager.markAllPodcastsUnsynced()
+        DataManager.shared.markAllPodcastsUnsynced()
 
         ServerSettings.clearLastSyncTime()
         ServerSettings.setSyncingEmail(email: username)
 
+        // Set before posting so the state WatchManager sends on login change tells the watch to fetch the new login details
+        Settings.setLoginDetailsUpdated()
         NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
-        NotificationCenter.postOnMainThread(notification: .userSignedIn)
+        NotificationCenter.default.post(name: .userSignedIn, object: nil)
     }
 
     // MARK: - UITextField Methods
@@ -258,13 +245,15 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
             passwordField.becomeFirstResponder()
         } else {
             textField.resignFirstResponder()
-            startRegister(emailField.text ?? "", password: passwordField.text ?? "")
+            if nextButton.isEnabled {
+                startRegister(emailField.text ?? "", password: passwordField.text ?? "")
+            }
         }
         return true
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidStart)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidStart, object: nil)
         if textField == emailField {
             emailBorderView.selectedStyle =
                 .primaryField03Active
@@ -278,7 +267,7 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.textEditingDidEnd)
+        NotificationCenter.default.post(name: Constants.Notifications.textEditingDidEnd, object: nil)
     }
 
     @objc func emailFieldDidChange() {
@@ -309,36 +298,9 @@ class NewEmailViewController: PCViewController, UITextFieldDelegate {
 
     private func validPassword() -> Bool {
         if let password = passwordField.text {
-            return password.count >= 3
+            return password.count >= 6
         }
         return false
-    }
-
-    private var originalButtonConstant: CGFloat = 16
-    @objc func keyboardWillShow(notification: NSNotification) {
-        if let keyboardSize = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
-            nextButtonBottomConstraint.constant = view.safeAreaInsets.bottom == 0 ? originalButtonConstant + keyboardSize.height : keyboardSize.height
-
-            var animationDuration = 0.3
-            if let keyboardDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) {
-                animationDuration = keyboardDuration
-            }
-
-            UIView.animate(withDuration: animationDuration, animations: {
-                self.view.layoutIfNeeded()
-            }, completion: nil)
-        }
-    }
-
-    @objc func keyboardWillHide(notification: NSNotification) {
-        nextButtonBottomConstraint.constant = originalButtonConstant
-        var animationDuration = 0.3
-        if let keyboardDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) {
-            animationDuration = keyboardDuration
-        }
-        UIView.animate(withDuration: animationDuration, animations: {
-            self.view.layoutIfNeeded()
-        }, completion: nil)
     }
 
     // MARK: - Orientation

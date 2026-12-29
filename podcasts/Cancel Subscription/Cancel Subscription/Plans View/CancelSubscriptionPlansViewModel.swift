@@ -2,6 +2,7 @@ import SwiftUI
 import PocketCastsServer
 import PocketCastsUtils
 
+@MainActor
 class CancelSubscriptionPlansViewModel: CancelSubscriptionViewModel {
     private var lastPurchasedProductID: IAPProductID?
 
@@ -76,12 +77,6 @@ class CancelSubscriptionPlansViewModel: CancelSubscriptionViewModel {
             previousPricingProductID = lastPurchasedProductID?.rawValue
             purchase(product: product.identifier)
         }
-    }
-
-    func closePlans() {
-        didDismiss(type: .swipe)
-
-        navigationController?.dismiss(animated: true)
     }
 
     func popViewController() {

@@ -1,10 +1,11 @@
 import Foundation
+import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
 import SafariServices
 import WebKit
 
-extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControllerDelegate {
+extension EpisodeDetailViewController: WKNavigationDelegate, @MainActor SFSafariViewControllerDelegate {
     func setupWebView() {
         showNotesWebView = WKWebView()
 
@@ -33,6 +34,7 @@ extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControl
 
     func loadShowNotes() {
         if downloadingShowNotes { return }
+        downloadingShowNotes = true
 
         loadingIndicator.startAnimating()
         hideErrorMessage(hide: true)
@@ -51,14 +53,16 @@ extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControl
                     vc?.showNotesWebViewTopConstraint?.constant = 20.0
                 }
                 if let metadata = try? await ShowInfoCoordinator.shared.loadTranscriptsMetadata(podcastUuid: parentIdentifier, episodeUuid: episodeUUID), !metadata.transcripts.isEmpty {
-                    let viewModel = TranscriptExcerptViewModel(episodeUUID: episodeUUID, podcastUUID: parentIdentifier, isGeneratedTranscript: metadata.hasGeneratedTranscripts) {
-                        DispatchQueue.main.async { [weak self] in
+                    let viewModel = TranscriptExcerptViewModel(episodeUUID: episodeUUID, podcastUUID: parentIdentifier, isGeneratedTranscript: metadata.hasGeneratedTranscripts) { [weak self] in
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+
                             let playbackManager = TranscriptEpisodeInfoProvider(episodeUUID: episodeUUID, podcastUUID: parentIdentifier)
                             let controller = TranscriptContainerViewController(playbackManager: playbackManager)
                             controller.playButtonTapped = { [weak self] playing in
                                 self?.playPauseEpisode(isPlaying: playing)
                             }
-                            self?.present(controller, animated: true)
+                            self.present(controller, animated: true)
                         }
                     }
                     await MainActor.run { [weak self] in
@@ -101,6 +105,12 @@ extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControl
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if navigationAction.navigationType == .linkActivated {
+            if let url = navigationAction.request.url, let time = ShowNotesFormatter.jumpTime(from: url) {
+                playEpisode(from: time)
+                decisionHandler(.cancel)
+                return
+            }
+
             if Settings.openLinks, let url = navigationAction.request.url {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             } else if URLHelper.isValidScheme(navigationAction.request.url?.scheme) {
@@ -129,6 +139,16 @@ extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControl
         safariViewController = nil
     }
 
+    private func playEpisode(from time: TimeInterval) {
+        Analytics.track(.episodeDetailShowNotesTimestampTapped, properties: ["episode_uuid": episode.uuid, "source": viewSource])
+
+        if PlaybackManager.shared.isCurrentEpisode(uuid: episode.uuid) {
+            PlaybackManager.shared.seekTo(time: time, startPlaybackAfterSeek: true)
+        } else {
+            playPauseEpisode(isPlaying: false, from: time)
+        }
+    }
+
     private func showNotesDidLoad(showNotes: String) {
         rawShowNotes = showNotes
         DispatchQueue.main.async { [weak self] in
@@ -144,15 +164,15 @@ extension EpisodeDetailViewController: WKNavigationDelegate, SFSafariViewControl
             failedToLoadLabel.text = showNotes
             hideErrorMessage(hide: false)
         } else {
-            let currentTheme = themeOverride ?? Theme.sharedTheme.activeTheme
+            let currentTheme = themeOverride ?? Theme.shared.activeTheme
             lastThemeRenderedNotesIn = currentTheme
-            let formattedNotes = ShowNotesFormatter.format(showNotes: showNotes, tintColor: linkTintColor(), convertTimesToLinks: false, bgColor: ThemeColor.primaryUi01(for: currentTheme), textColor: ThemeColor.primaryText01(for: currentTheme))
+            let formattedNotes = ShowNotesFormatter.format(showNotes: showNotes, tintColor: linkTintColor(), convertTimesToLinks: true, bgColor: ThemeColor.primaryUi01(for: currentTheme), textColor: ThemeColor.primaryText01(for: currentTheme))
             showNotesWebView.loadHTMLString(formattedNotes, baseURL: URL(fileURLWithPath: Bundle.main.bundlePath))
         }
     }
 
     private func linkTintColor() -> UIColor {
-        let currentTheme = themeOverride ?? Theme.sharedTheme.activeTheme
+        let currentTheme = themeOverride ?? Theme.shared.activeTheme
 
         return ThemeColor.primaryInteractive01(for: currentTheme)
     }

@@ -11,7 +11,7 @@ class PlaylistDetailFetchOperation: Operation, @unchecked Sendable {
     private let shouldShowArchived: Bool
 
     init(
-        dataManager: DataManager = .sharedManager,
+        dataManager: DataManager = .shared,
         episodesDataManager: EpisodesDataManager = .init(),
         playlist: EpisodeFilter,
         shouldShowArchived: Bool = false,
@@ -32,15 +32,25 @@ class PlaylistDetailFetchOperation: Operation, @unchecked Sendable {
 
             let newData = episodesDataManager.playlistEpisodes(for: playlist, shouldShowArchived: shouldShowArchived)
 
-            let archivedEpisodesCount = dataManager.playlistArchivedEpisodeCount(
-                for: playlist,
-                episodeUuidToAdd: playlist.episodeUuidToAddToQueries()
-            )
+            let archivedEpisodesCount = loadArchivedEpisodesCount(hasEpisodes: !newData.isEmpty)
+
+            if self.isCancelled { return }
 
             DispatchQueue.main.sync { [weak self] in
                 guard let strongSelf = self else { return }
+                if strongSelf.isCancelled { return }
+
                 strongSelf.completion(newData, archivedEpisodesCount)
             }
         }
+    }
+
+    private func loadArchivedEpisodesCount(hasEpisodes: Bool) -> Int {
+        guard playlist.manual || !hasEpisodes else { return 0 }
+
+        return dataManager.playlistArchivedEpisodeCount(
+            for: playlist,
+            episodeUuidToAdd: playlist.episodeUuidToAddToQueries()
+        )
     }
 }

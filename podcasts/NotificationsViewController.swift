@@ -7,9 +7,6 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
     private let switchCellId = "SwitchCell"
     private let disclosureCellId = "DisclosureCell"
 
-    private let soundOff = 0
-
-    private var sections: [Section] = [.episodes]
     private var rows: [[Row]] = [[.newEpisodes, .podcastsChosen, .appBadges], [.trendingRecommendations, .dailyReminders], [.newFeaturesAndTips, .pocketCastsOffers]]
 
     private var notificationsDenied = false
@@ -152,7 +149,7 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
         }
         switch sectionType {
         case .episodes:
-            return NotificationsGroup.newEpisodes.isEnabled ? 3 : 1
+            return NotificationsGroup.newEpisodes.isEnabled && !notificationsDenied ? 3 : 1
         case .featuresAndOffers, .recommendationsAndReminders:
             return rows[section].count
         }
@@ -166,7 +163,7 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
         switch row {
         case .podcastsChosen:
             let cell = tableView.dequeueReusableCell(withIdentifier: disclosureCellId, for: indexPath) as! DisclosureCell
-            let podcastsSelected = DataManager.sharedManager.pushEnabledPodcastsCount()
+            let podcastsSelected = DataManager.shared.pushEnabledPodcastsCount()
             let chosenPodcasts = podcastsSelected == 1 ? L10n.chosenPodcastsSingular : L10n.chosenPodcastsPluralFormat(podcastsSelected.localized())
             cell.cellLabel.text = (podcastsSelected == 0) ? L10n.filterChoosePodcasts : chosenPodcasts
             cell.cellSecondaryLabel.text = nil
@@ -182,7 +179,7 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
         default:
             let cell = tableView.dequeueReusableCell(withIdentifier: switchCellId, for: indexPath) as! SwitchCell
             cell.cellLabel.text = row.description
-            cell.cellSwitch.isOn = row.value
+            cell.cellSwitch.isOn = row.value && !notificationsDenied
             cell.cellSwitch.tag = row.rawValue
             cell.cellSwitch.removeTarget(self, action: nil, for: UIControl.Event.valueChanged)
             cell.cellSwitch.addTarget(self, action: #selector(notificationToggled(_:)), for: UIControl.Event.valueChanged)
@@ -208,8 +205,8 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
                 podcastChooserController?.analyticsSource = .notifications
                 if let podcastsController = podcastChooserController {
                     podcastsController.delegate = self
-                    let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-                    podcastsController.selectedUuids = allPodcasts.filter(\.isPushEnabled).map(\.uuid)
+                    let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
+                    podcastsController.selectedUuids = allPodcasts.filter(\.pushEnabled).map(\.uuid)
                     navigationController?.pushViewController(podcastsController, animated: true)
                 }
             case .appBadges: // app badge
@@ -250,27 +247,27 @@ class NotificationsViewController: PCViewController, UITableViewDataSource, UITa
 
     @objc func podcastUpdated(_ notification: Notification) {
         guard let podcastChooserController else { return }
-        let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-        podcastChooserController.selectedUuids = allPodcasts.filter(\.isPushEnabled).map(\.uuid)
+        let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
+        podcastChooserController.selectedUuids = allPodcasts.filter(\.pushEnabled).map(\.uuid)
         podcastChooserController.selectedUuidsUpdated = true
     }
 
     // MARK: - PodcastSelectionDelegate
 
     func bulkSelectionChange(selected: Bool) {
-        DataManager.sharedManager.setPushForAllPodcasts(pushEnabled: selected)
-        let allPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
-        allPodcasts.forEach { NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: $0.uuid) }
+        DataManager.shared.setPushForAllPodcasts(pushEnabled: selected)
+        let allPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
+        allPodcasts.forEach { NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: $0.uuid) }
     }
 
     func podcastSelected(podcast: String) {
-        DataManager.sharedManager.savePushSetting(podcastUuid: podcast, pushEnabled: true)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast)
+        DataManager.shared.savePushSetting(podcastUuid: podcast, pushEnabled: true)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast)
     }
 
     func podcastUnselected(podcast: String) {
-        DataManager.sharedManager.savePushSetting(podcastUuid: podcast, pushEnabled: false)
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast)
+        DataManager.shared.savePushSetting(podcastUuid: podcast, pushEnabled: false)
+        NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast)
     }
 
     func didChangePodcasts(numberSelected: Int) {

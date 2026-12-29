@@ -1,17 +1,13 @@
 import Combine
 import Foundation
 
+@MainActor
 class FilterEpisodeListViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var episodes: [EpisodeRowViewModel]
     private var playSource = PlaySourceHelper.playSourceViewModel
     private var cancellables = Set<AnyCancellable>()
     let filter: PlaylistRepresentable
-
-    convenience init?(filterUUID: String) {
-        guard let filter = PlaySourceHelper.playSourceViewModel.fetchPlaylist(filterUUID) else { return nil }
-        self.init(filter: filter)
-    }
 
     init(filter: PlaylistRepresentable) {
         self.filter = filter

@@ -10,17 +10,10 @@ class EndOfYearDataManager {
         "\(year)-01-01"
     }
 
-    /// The date to stop including results from
-    /// This is set to the day after the final day we want to include in the results to make sure we include the full
-    /// day up to midnight
-    private func endDate(_ year: Int) -> String {
-        "\(year+1)-01-01"
-    }
-
     /// If the user is eligible to see End of Year stats
     ///
     /// All it's needed is a single episode listened for more than 5 minutes.
-    func isEligible(in year: Int, dbQueue: PCDBQueue) -> Bool {
+    func isEligible(in year: Int, dbQueue: GRDBQueue) -> Bool {
         var isEligible = false
 
         dbQueue.read { db in
@@ -33,7 +26,6 @@ class EndOfYearDataManager {
                             LIMIT 1
                             """
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     isEligible = true
@@ -55,7 +47,7 @@ class EndOfYearDataManager {
     /// If this is not true, we check for the total number of items of
     /// this year. If the number is less than or equal 100, we assume they
     /// have the full history.
-    func isFullListeningHistory(in year: Int, dbQueue: PCDBQueue) -> Bool {
+    func isFullListeningHistory(in year: Int, dbQueue: GRDBQueue) -> Bool {
         var isFullListeningHistory = false
 
         dbQueue.read { db in
@@ -67,7 +59,6 @@ class EndOfYearDataManager {
                             LIMIT 1
                             """
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     isFullListeningHistory = true
@@ -81,7 +72,7 @@ class EndOfYearDataManager {
     }
 
     /// Returns the number of episodes we have for this year
-    func numberOfEpisodes(year: Int, dbQueue: PCDBQueue) -> Int {
+    func numberOfEpisodes(year: Int, dbQueue: GRDBQueue) -> Int {
         var numberOfEpisodes: Int = 0
 
         dbQueue.read { db in
@@ -92,7 +83,6 @@ class EndOfYearDataManager {
                             \(listenedEpisodes(year: year))
                             """
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     numberOfEpisodes = Int(resultSet.int(forColumn: "numberOfEpisodes"))
@@ -110,14 +100,13 @@ class EndOfYearDataManager {
     }
 
     /// Returns the approximate listening time for the current year
-    func listeningTime(in year: Int, dbQueue: PCDBQueue) -> Double? {
+    func listeningTime(in year: Int, dbQueue: GRDBQueue) -> Double? {
         var listeningTime: Double?
 
         dbQueue.read { db in
             do {
                 let query = "SELECT DISTINCT \(DataManager.episodeTableName).uuid, SUM(playedUpTo) as totalPlayedTime from \(DataManager.episodeTableName) WHERE \(listenedEpisodes(year: year))"
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     listeningTime = resultSet.double(forColumn: "totalPlayedTime")
@@ -133,7 +122,7 @@ class EndOfYearDataManager {
     /// Returns all the categories the user has listened to podcasts
     ///
     /// The returned array is ordered from the most listened to the least
-    func listenedCategories(in year: Int, dbQueue: PCDBQueue) -> [ListenedCategory] {
+    func listenedCategories(in year: Int, dbQueue: GRDBQueue) -> [ListenedCategory] {
         var listenedCategories: [ListenedCategory] = []
 
         dbQueue.read { db in
@@ -154,7 +143,6 @@ class EndOfYearDataManager {
 """
 
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 while resultSet.next() {
                     let numberOfPodcasts = Int(resultSet.int(forColumn: "numberOfPodcasts"))
@@ -180,7 +168,7 @@ class EndOfYearDataManager {
 
     /// Return the number of podcasts and episodes listened
     ///
-    func listenedNumbers(in year: Int, dbQueue: PCDBQueue) -> ListenedNumbers {
+    func listenedNumbers(in year: Int, dbQueue: GRDBQueue) -> ListenedNumbers {
         var listenedNumbers = ListenedNumbers(numberOfPodcasts: 0, numberOfEpisodes: 0)
 
         dbQueue.read { db in
@@ -194,7 +182,6 @@ class EndOfYearDataManager {
                             """
 
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     let numberOfPodcasts = Int(resultSet.int(forColumn: "podcasts"))
@@ -210,7 +197,7 @@ class EndOfYearDataManager {
     }
 
     /// Return the top podcasts ordered by number of played episodes
-    func topPodcasts(in year: Int, dbQueue: PCDBQueue, limit: Int = 5) -> [TopPodcast] {
+    func topPodcasts(in year: Int, dbQueue: GRDBQueue, limit: Int = 5) -> [TopPodcast] {
         var allPodcasts = [TopPodcast]()
         dbQueue.read { db in
             do {
@@ -227,7 +214,6 @@ class EndOfYearDataManager {
                             LIMIT \(limit)
                             """
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 while resultSet.next() {
                     let numberOfPlayedEpisodes = Int(resultSet.int(forColumn: "played_episodes"))
@@ -249,7 +235,7 @@ class EndOfYearDataManager {
     }
 
     /// Return the longest listened episode
-    func longestEpisode(in year: Int, dbQueue: PCDBQueue) -> Episode? {
+    func longestEpisode(in year: Int, dbQueue: GRDBQueue) -> Episode? {
         var episode: Episode?
         dbQueue.read { db in
             do {
@@ -261,7 +247,6 @@ class EndOfYearDataManager {
                             LIMIT 1
                             """
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     episode = Episode.from(resultSet: resultSet)
@@ -275,7 +260,7 @@ class EndOfYearDataManager {
     }
 
     /// Given a list of UUIDs, return which UUIDs are present on the database
-    func episodesThatExist(year: Int, dbQueue: PCDBQueue, uuids: [String]) -> [String] {
+    func episodesThatExist(year: Int, dbQueue: GRDBQueue, uuids: [String]) -> [String] {
         var episodes: [String] = []
 
         dbQueue.read { db in
@@ -285,7 +270,6 @@ class EndOfYearDataManager {
                                 \(listenedEpisodes(year: year))
                             """
                 let resultSet = try db.executeQuery(query, values: uuids)
-                defer { resultSet.close() }
 
                 while resultSet.next() {
                     if let uuid = resultSet.string(forColumn: "uuid") {
@@ -311,7 +295,6 @@ class EndOfYearDataManager {
                         LIMIT 1
                         """
             let resultSet = try db.executeQuery(query, values: nil)
-            defer { resultSet.close() }
 
             if resultSet.next() {
                 numberOfItemsInListeningHistory = Int(resultSet.int(forColumn: "total"))
@@ -325,7 +308,7 @@ class EndOfYearDataManager {
     }
 
     /// Returns the approximate listening time for the current year
-    func yearOverYearListeningTime(in year: Int, dbQueue: PCDBQueue) -> YearOverYearListeningTime {
+    func yearOverYearListeningTime(in year: Int, dbQueue: GRDBQueue) -> YearOverYearListeningTime {
         var listeningTimeThisYear: Double = 0
         var listeningTimePreviousYear: Double = 0
 
@@ -333,7 +316,6 @@ class EndOfYearDataManager {
             do {
                 let query = "SELECT DISTINCT \(DataManager.episodeTableName).uuid, SUM(playedUpTo) as totalPlayedTime from \(DataManager.episodeTableName) WHERE \(listenedEpisodes(year: year)) UNION ALL SELECT DISTINCT \(DataManager.episodeTableName).uuid, SUM(playedUpTo) as totalPlayedTime from \(DataManager.episodeTableName) WHERE \(listenedEpisodes(year: year - 1))"
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     listeningTimeThisYear = resultSet.double(forColumn: "totalPlayedTime")
@@ -352,7 +334,7 @@ class EndOfYearDataManager {
 
     /// Returns the number of episodes started and finished
     /// The episode is considered completed if it was played at least 90%
-    func episodesStartedAndCompleted(in year: Int, dbQueue: PCDBQueue) -> EpisodesStartedAndCompleted {
+    func episodesStartedAndCompleted(in year: Int, dbQueue: GRDBQueue) -> EpisodesStartedAndCompleted {
         var started: Int = 0
         var completed: Int = 0
 
@@ -360,7 +342,6 @@ class EndOfYearDataManager {
             do {
                 let query = "SELECT COUNT(DISTINCT \(DataManager.episodeTableName).uuid) as episodesPlayed from \(DataManager.episodeTableName) WHERE (playingStatus = 3 OR playedUpTo >= 0.9 * duration) AND \(listenedEpisodes(year: year)) UNION SELECT COUNT(DISTINCT \(DataManager.episodeTableName).uuid) as episodesPlayed from \(DataManager.episodeTableName) WHERE \(listenedEpisodes(year: year))"
                 let resultSet = try db.executeQuery(query, values: nil)
-                defer { resultSet.close() }
 
                 if resultSet.next() {
                     completed = Int(resultSet.int(forColumn: "episodesPlayed"))
@@ -379,7 +360,7 @@ class EndOfYearDataManager {
 
     func summarizedRatings(in year: Int) -> [UInt32: Int]? {
         let calendar = Calendar.current
-        let ratings = DataManager.sharedManager.ratings.ratings?.filter { rating in
+        let ratings = DataManager.shared.ratings.ratings?.filter { rating in
             calendar.component(.year, from: rating.modifiedAt) == year
         }
         let groupedRatings = ratings?.reduce(into: [:]) { counts, rating in

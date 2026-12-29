@@ -7,15 +7,11 @@ struct PlaylistsView: View {
     @Environment(MainTabViewModel.self) var tabRouter: MainTabViewModel
     @Environment(\.requireAccount) private var requireAccount
 
-    @State private var model: PlaylistsViewModel
+    @Bindable var model: PlaylistsViewModel
     @State private var showDownloadModal = false
 
     enum Layout {
         static let gridSize = CGFloat(496)
-    }
-
-    init(model: PlaylistsViewModel) {
-        _model = State(wrappedValue: model)
     }
 
     var body: some View {
@@ -71,6 +67,7 @@ struct PlaylistsView: View {
             Text(L10n.tvPlaylistsEmptySubtitle)
         } actions: {
             Button(L10n.tvPlaylistsEmptyActionTitle) {
+                Analytics.track(.filterCreateButtonTapped)
                 showDownloadModal = true
             }
         }
@@ -94,7 +91,7 @@ struct PlaylistsView: View {
         })
         .focusScope(listNamespace)
         .navigationDestination(for: PlaylistItem.self) { playlist in
-            PlaylistDetailView(model: PlaylistDetailsViewModel(playlist: playlist))
+            PlaylistDetailView(model: PlaylistDetailsViewModel(playlist: playlist, detail: true))
         }
     }
 }

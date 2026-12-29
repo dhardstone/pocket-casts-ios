@@ -1,6 +1,7 @@
 import PocketCastsDataModel
 import UIKit
 
+@MainActor
 @objc protocol PodcastSelectionDelegate: AnyObject {
     func bulkSelectionChange(selected: Bool)
     func podcastSelected(podcast: String)
@@ -121,7 +122,7 @@ class PodcastChooserViewController: PCViewController, UITableViewDelegate, UITab
     }
 
     private func loadPodcasts() {
-        allPodcasts = DataManager.sharedManager.allPodcastsOrderedByTitle()
+        allPodcasts = DataManager.shared.allPodcastsOrderedByTitle()
 
         if selectAllOnLoad {
             selectedUuids = allPodcasts.map(\.uuid)

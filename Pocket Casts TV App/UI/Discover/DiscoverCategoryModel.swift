@@ -1,6 +1,7 @@
+import Foundation
 import PocketCastsServer
 
-@Observable
+@MainActor @Observable
 class DiscoverCategoryModel {
     private let discoverManager: DiscoverManager
 
@@ -33,26 +34,36 @@ class DiscoverCategoryModel {
         case loading
         case ready
         case empty
+        case failed
     }
 
     func load() async {
-        let categorySection = await discoverManager.loadDiscoverCategoryDetails(for: category)
-
-        await MainActor.run {
-            state = categorySection != nil ? .ready : .empty
-            self.categorySection = categorySection
-            self.podcasts = categorySection?.categoryDetails.podcasts ?? []
-            self.sponsoredPodcastsUuids = categorySection?.sponsoredPodcastsIDs ?? []
-            let indices = self.podcasts.indices(where: { podcast in
-                self.sponsoredPodcastsUuids.contains(podcast.uuid ?? "")
-            })
-            let position = podcasts.count > sponsoredPosition ? sponsoredPosition : 0
-            self.podcasts.moveSubranges(indices, to: position)
-            if let podcasts = categorySection?.categoryDetails.podcasts {
-                self.coverPodcastsUuids = podcasts.compactMap { $0.uuid }
-            }
-            self.listId = categorySection?.listId
+        let categorySection: DiscoverCategorySection?
+        do {
+            categorySection = try await discoverManager.loadDiscoverCategoryDetails(for: category)
+        } catch {
+            state = .failed
+            return
         }
+
+        state = categorySection != nil ? .ready : .empty
+        self.categorySection = categorySection
+        self.podcasts = categorySection?.categoryDetails.podcasts ?? []
+        self.sponsoredPodcastsUuids = categorySection?.sponsoredPodcastsIDs ?? []
+        let indices = self.podcasts.indices(where: { podcast in
+            self.sponsoredPodcastsUuids.contains(podcast.uuid ?? "")
+        })
+        let position = podcasts.count > sponsoredPosition ? sponsoredPosition : 0
+        self.podcasts.moveSubranges(indices, to: position)
+        if let podcasts = categorySection?.categoryDetails.podcasts {
+            self.coverPodcastsUuids = podcasts.compactMap { $0.uuid }
+        }
+        self.listId = categorySection?.listId
+    }
+
+    func retry() async {
+        state = .loading
+        await load()
     }
 
     var icon: URL? {

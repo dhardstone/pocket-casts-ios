@@ -31,7 +31,7 @@ struct SearchHistoryCell: View {
         ZStack {
             Button(action: {
                 if let episode = entry.episode {
-                    NavigationManager.sharedManager.navigateTo(NavigationManager.episodePageKey, data: [NavigationManager.episodeUuidKey: episode.uuid, NavigationManager.podcastKey: episode.podcastUuid])
+                    NavigationManager.shared.navigateTo(.episodePage(uuid: episode.uuid, podcastUuid: episode.podcastUuid))
                 } else if let podcast = entry.podcast {
                     podcast.navigateTo()
                 } else if let searchTerm = entry.searchTerm {
@@ -40,7 +40,7 @@ struct SearchHistoryCell: View {
                         searchResults.searchLocally(term: searchTerm)
                     }
                     searchResults.search(term: searchTerm)
-                    NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastSearchRequest, object: searchTerm)
+                    NotificationCenter.default.post(name: Constants.Notifications.podcastSearchRequest, object: searchTerm)
                 }
                 searchAnalyticsHelper.historyItemTapped(entry)
                 searchHistory.moveEntryToTop(entry)
@@ -91,6 +91,7 @@ struct SearchHistoryCell: View {
                         .frame(width: 56, height: 56)
                     }
                     .buttonStyle(SecondaryButtonStyle())
+                    .accessibilityLabel(L10n.accessibilityRemoveRecentSearch(entry.podcast?.title ?? entry.episode?.title ?? entry.searchTerm ?? ""))
                 }
                 ThemedDivider()
                     .frame(height: 1)

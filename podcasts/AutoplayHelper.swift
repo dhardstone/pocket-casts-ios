@@ -65,7 +65,7 @@ class AutoplayHelper {
 
         // We always save the playlist no matter if Up Next is empty or not
         // However this event should be fired only if the Up Next is empty.
-        if Settings.autoplay && upNextQueue.upNextCount() == 0 {
+        if Settings.autoplay && upNextQueue.upNextCount == 0 {
             Analytics.track(.autoplayStarted, properties: ["source": playlist ?? "unknown"])
         }
     }
@@ -102,21 +102,4 @@ class AutoplayHelper {
         FileLog.shared.addMessage("Autoplay: saving the latest playlist: \(playlist)")
     }
     #endif
-}
-
-extension AutoPlaySource {
-    init(playlist: AutoplayHelper.Playlist) {
-        switch playlist {
-        case .podcast(uuid: let uuid):
-            self = .uuid(uuid)
-        case .filter(uuid: let uuid):
-            self = .uuid(uuid)
-        case .downloads:
-            self = .downloads
-        case .files:
-            self = .files
-        case .starred:
-            self = .starred
-        }
-    }
 }

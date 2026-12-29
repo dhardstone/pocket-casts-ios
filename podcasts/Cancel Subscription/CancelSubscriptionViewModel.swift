@@ -3,16 +3,13 @@ import Combine
 import PocketCastsServer
 import PocketCastsUtils
 
+@MainActor
 class CancelSubscriptionViewModel: PlusPurchaseModel {
     @Published var offerLoadingState: WinbackOfferLoadingState = .idle
     @Published var offerPurchasingState: WinbackOfferPurchasingState = .idle
 
     weak var navigationController: UINavigationController?
     var winbackOffer: WinbackOfferInfo?
-
-    var isEligibleForOffer: Bool {
-        purchaseHandler.isEligibleForOffer
-    }
 
     init(purchaseHandler: IAPHelper = .shared, navigationController: UINavigationController?) {
         self.navigationController = navigationController
@@ -126,10 +123,6 @@ extension CancelSubscriptionViewModel {
         purchaseOffer()
     }
 
-    func canClaimOffer() -> Bool {
-        return winbackOffer != nil
-    }
-
     private func purchaseOffer() {
         guard let productID = translateToProduct(), let discountInfo = makeDiscountInfo() else {
             return
@@ -211,9 +204,11 @@ extension CancelSubscriptionViewModel {
     func showHelp() {
         trackRow(option: .help)
 
-        let controller = OnlineSupportController(source: .winback)
-        navigationController?.navigationBar.isHidden = false
-        navigationController?.pushViewController(controller, animated: true)
+        let presentingController = navigationController?.presentingViewController
+        presentingController?.dismiss(animated: true)
+
+        let navController = SJUIUtils.navController(for: OnlineSupportController(source: .winback), themeOverride: .light)
+        presentingController?.present(navController, animated: true)
     }
 
     func showClaimOfferSuccess() {
@@ -241,7 +236,7 @@ extension CancelSubscriptionViewModel {
     func showManageSubscriptions() {
         Task { [weak self] in
             guard let self else { return }
-            guard let windowScene = await self.navigationController?.view.window?.windowScene else {
+            guard let windowScene = self.navigationController?.view.window?.windowScene else {
                 FileLog.shared.console("[CancelConfirmationViewModel] No window scene available")
                 return
             }

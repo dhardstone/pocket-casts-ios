@@ -51,7 +51,7 @@
                                             <color key="textColor" red="0.5607843137254902" green="0.59215686274509804" blue="0.64313725490196072" alpha="0.84705882352941175" colorSpace="calibratedRGB"/>
                                             <nil key="highlightedColor"/>
                                         </label>
-                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Label" textAlignment="right" lineBreakMode="tailTruncation" numberOfLines="0" baselineAdjustment="alignBaselines" minimumFontSize="12" adjustsLetterSpacingToFitWidth="YES" adjustsFontForContentSizeCategory="YES" translatesAutoresizingMaskIntoConstraints="NO" id="69q-CH-5t7" userLabel="Email Value" customClass="ThemeableLabel" customModule="podcasts" customModuleProvider="target">
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Label" textAlignment="right" lineBreakMode="tailTruncation" numberOfLines="0" baselineAdjustment="alignBaselines" minimumScaleFactor="0.8" adjustsLetterSpacingToFitWidth="YES" adjustsFontForContentSizeCategory="YES" translatesAutoresizingMaskIntoConstraints="NO" id="69q-CH-5t7" userLabel="Email Value" customClass="ThemeableLabel" customModule="podcasts" customModuleProvider="target">
                                             <rect key="frame" x="128" y="0.0" width="254" height="18"/>
                                             <color key="backgroundColor" white="0.0" alpha="0.0" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                             <fontDescription key="fontDescription" style="UICTFontTextStyleSubhead"/>
@@ -234,10 +234,10 @@
             <viewLayoutGuide key="safeArea" id="fnl-2z-Ty3"/>
             <color key="backgroundColor" red="1" green="1" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
             <constraints>
-                <constraint firstItem="fnl-2z-Ty3" firstAttribute="bottom" secondItem="181-mG-IwO" secondAttribute="bottom" id="IKm-Mf-Utv"/>
-                <constraint firstItem="181-mG-IwO" firstAttribute="leading" secondItem="i5M-Pr-FkT" secondAttribute="leading" id="kas-Xf-4Na"/>
+                <constraint firstItem="fnl-2z-Ty3" firstAttribute="bottom" secondItem="181-mG-IwO" secondAttribute="bottom" placeholder="YES" id="IKm-Mf-Utv"/>
+                <constraint firstItem="181-mG-IwO" firstAttribute="leading" secondItem="fnl-2z-Ty3" secondAttribute="leading" id="kas-Xf-4Na"/>
                 <constraint firstItem="181-mG-IwO" firstAttribute="top" secondItem="fnl-2z-Ty3" secondAttribute="top" id="laJ-3v-rp8"/>
-                <constraint firstItem="181-mG-IwO" firstAttribute="trailing" secondItem="i5M-Pr-FkT" secondAttribute="trailing" id="mm1-2B-R7v"/>
+                <constraint firstItem="181-mG-IwO" firstAttribute="trailing" secondItem="fnl-2z-Ty3" secondAttribute="trailing" id="mm1-2B-R7v"/>
             </constraints>
             <point key="canvasLocation" x="131.8840579710145" y="144.64285714285714"/>
         </view>

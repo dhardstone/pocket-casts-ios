@@ -12,7 +12,7 @@ class CancelConfirmationViewModel: OnboardingModel {
 
         // Update the expiration date for the view
         let expiriation = SubscriptionHelper.subscriptionRenewalDate()
-        self.expirationDate = DateFormatHelper.sharedHelper.longLocalizedFormat(expiriation)
+        self.expirationDate = DateFormatHelper.shared.longLocalizedFormat(expiriation)
         self.subscriptionViewModel = subscriptionViewModel
     }
 
@@ -30,6 +30,7 @@ class CancelConfirmationViewModel: OnboardingModel {
         navigationController.dismiss(animated: true)
     }
 
+    @MainActor
     func cancelTapped() {
         if FeatureFlag.winback.enabled, SubscriptionHelper.subscriptionPlatform() == .iOS {
             Analytics.track(.winbackCancelConfirmationCancelButtonTapped)

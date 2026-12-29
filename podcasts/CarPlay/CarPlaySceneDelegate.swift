@@ -5,11 +5,15 @@ import PocketCastsServer
 import UIKit
 import PocketCastsUtils
 
-class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, CPNowPlayingTemplateObserver {
+class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, @MainActor CPNowPlayingTemplateObserver {
     var interfaceController: CPInterfaceController?
 
     // Reloading
     var debouncer: Debounce = .init(delay: 0.2)
+
+    private var isShowingBookmarkAdded = false
+    private var bookmarkAddedResetWorkItem: DispatchWorkItem?
+
     weak var visibleTemplate: CPTemplate?
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
@@ -19,10 +23,21 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
         interfaceController.delegate = self
 
         let tabTemplate = CPTabBarTemplate(templates: [createPodcastsTab(), createFiltersTab(), createDownloadsTab(), createMoreTab()])
-        interfaceController.setRootTemplate(tabTemplate)
+        setupNowPlaying()
+
+        interfaceController.setRootTemplate(tabTemplate, animated: true) { [weak interfaceController] _, error in
+            if let error {
+                FileLog.shared.addMessage("[CarPlay] Could not set the root template to \(tabTemplate.debugTitle). Error: \(error)")
+                return
+            }
+
+            // Open on the playing episode, with the tabs behind it.
+            if PlaybackManager.shared.isPlaying {
+                interfaceController?.showNowPlaying()
+            }
+        }
 
         self.visibleTemplate = tabTemplate.selectedTemplate
-        setupNowPlaying()
     }
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController) {
@@ -71,6 +86,9 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
             Constants.Notifications.userEpisodeUpdated,
             Constants.Notifications.userEpisodeDeleted,
             ServerNotifications.userEpisodesRefreshed,
+
+            // Artwork that was missing when the list was built
+            NSNotification.Name.artworkDownloaded,
         ]
 
         for notification in notifications {
@@ -82,7 +100,9 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
             Constants.Notifications.playbackEnded,
             Constants.Notifications.podcastChaptersDidUpdate,
             Constants.Notifications.playbackStarted,
-            Constants.Notifications.episodeStarredChanged
+            Constants.Notifications.episodeStarredChanged,
+            ServerNotifications.subscriptionStatusChanged,
+            ServerNotifications.iapPurchaseCompleted
         ]
 
         for notification in playbackNotifications {
@@ -129,7 +149,7 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
 
         if let image = UIImage(named: "car_markasplayed") {
             let markPlayedBtn = CPNowPlayingImageButton(image: image) { _ in
-                guard let episode = PlaybackManager.shared.currentEpisode() else { return }
+                guard let episode = PlaybackManager.shared.currentEpisode else { return }
                 AnalyticsEpisodeHelper.shared.currentSource = .carPlay
 
                 EpisodeManager.markAsPlayed(episode: episode, fireNotification: true)
@@ -142,6 +162,10 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
         }
 
         buttons.append(rateButton)
+
+        if let bookmarkButton = bookmarkButton() {
+            buttons.append(bookmarkButton)
+        }
 
         // show the chapter picker if there are chapters
         if PlaybackManager.shared.chapterCount() > 0, let chapterImage = UIImage(named: "car_chapters") {
@@ -160,7 +184,7 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
     }
 
     private func starButton() -> CPNowPlayingImageButton? {
-        let episode = PlaybackManager.shared.currentEpisode() as? Episode
+        let episode = PlaybackManager.shared.currentEpisode as? Episode
 
         let starImageName = episode?.keepEpisode == true ? "star_filled" : "star_empty"
 
@@ -181,6 +205,37 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
         return starButton
     }
 
+    private func bookmarkButton() -> CPNowPlayingImageButton? {
+        guard FeatureFlag.carPlayBookmarks.enabled, PaidFeature.bookmarks.isUnlocked else { return nil }
+
+        let symbolName = isShowingBookmarkAdded ? "bookmark.fill" : "bookmark"
+        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        guard let image = UIImage(systemName: symbolName, withConfiguration: configuration) else { return nil }
+
+        let button = CPNowPlayingImageButton(image: image) { [weak self] _ in
+            self?.bookmarkTapped()
+        }
+        button.isEnabled = PlaybackManager.shared.currentEpisode != nil
+
+        return button
+    }
+
+    private func bookmarkTapped() {
+        PlaybackManager.shared.bookmark(source: .carPlay)
+
+        isShowingBookmarkAdded = true
+        updateNowPlayingButtons(template: CPNowPlayingTemplate.shared)
+
+        bookmarkAddedResetWorkItem?.cancel()
+        let resetWorkItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isShowingBookmarkAdded = false
+            self.updateNowPlayingButtons(template: CPNowPlayingTemplate.shared)
+        }
+        bookmarkAddedResetWorkItem = resetWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: resetWorkItem)
+    }
+
     // MARK: - CPNowPlayingTemplateObserver
 
     func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
@@ -188,7 +243,7 @@ class CarPlaySceneDelegate: CustomObserver, CPTemplateApplicationSceneDelegate, 
     }
 
     func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
-        guard let playingEpisode = PlaybackManager.shared.currentEpisode() else { return }
+        guard let playingEpisode = PlaybackManager.shared.currentEpisode else { return }
 
         if let episode = playingEpisode as? Episode, let podcast = episode.parentPodcast() {
             podcastTapped(podcast)

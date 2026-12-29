@@ -1,21 +1,20 @@
-import BackgroundTasks
+import AppIntents
 import AutomatticRemoteLogging
+import BackgroundTasks
+import Combine
 import Firebase
-import FirebasePerformance
 import Foundation
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
-import Combine
 import Sentry
 
 class AppDelegate: UIResponder, UIApplicationDelegate {
-    private static let initialRefreshDelay = 2.seconds
+    private static let initialRefreshDelay = 1.second
     private static let minTimeBetweenRefreshes = 5.minutes
 
     private let shortcutManager = ShortcutManager()
     private let badgeHelper = BadgeHelper()
-    private let traceHandler = TraceHelper()
 
     @objc var backgroundSessionCompletionHandler: (() -> Void)?
 
@@ -23,7 +22,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var progressDialog: ShiftyLoadingAlert?
     var modalController: UINavigationController?
 
-    lazy var lenticularFilter: LenticularFilter = .init()
     lazy var appLifecycleAnalytics = AppLifecycleAnalytics()
 
     private var backgroundSignOutListener: BackgroundSignOutListener?
@@ -34,8 +32,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // MARK: - App Lifecycle
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        ImageManager.readDisplayScale()
+        ImageManager.setupManager()
+
+        #if DEBUG
+        QALaunchHooks.prepareForLaunch()
+        #endif
+
         configureFirebase()
-        TraceManager.shared.setup(handler: traceHandler)
 
         setupSecrets()
         addAnalyticsObservers()
@@ -49,11 +53,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if let appInstallState {
             switch appInstallState {
             case .updated:
-                Settings.notificationsNewEpisodes = UserDefaults.standard.bool(forKey: Constants.UserDefaults.pushEnabled)
-
-                if FeatureFlag.encourageAccountCreation.enabled, !Settings.hasShownInformationalViewModal {
-                    Settings.shouldShowInitialOnboardingFlow = !SyncManager.isUserLoggedIn()
-                }
                 Settings.shouldShowNewFilterTip = false
                 Settings.shouldShowNewFilterTipInCreationView = false
             case .installed:
@@ -63,6 +62,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 Settings.shouldShowRecentlyPlayedSortingTip = false
                 Settings.shouldShowUpNextSortDurationTip = false
                 Settings.shouldShowPlaylistsOnboarding = false
+                // Anchor the EAC cadence on fresh install so the modal waits a full interval before
+                // its first show (existing users updating leave it nil and see it immediately).
+                Settings.encourageAccountCreationReferenceDate = Date()
+                WhatsNewManager.shared.startFeed()
             case .sameVersion:
                 break
             }
@@ -75,12 +78,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if uniqueId?.count ?? 0 < 1 {
             let uuid = UUID().uuidString
             defaults.set(uuid, forKey: Constants.UserDefaults.appId)
-            defaults.synchronize()
         }
 
-        GoogleCastManager.sharedManager.setup()
+        GoogleCastManager.shared.setup()
 
         setupRoutes()
+        PocketCastsAppShortcutsProvider.updateAppShortcutParameters()
 
         if Settings.shouldResultEndOfYearSyncStatus {
             Settings.setHasSyncedEpisodesForPlayback(false, year: 2025)
@@ -105,8 +108,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             postLaunchSetup()
             checkIfRestoreCleanupRequired()
 
-            ImageManager.sharedManager.updatePodcastImagesIfRequired()
+            ImageManager.shared.removeUnrequestedPodcastImages()
+            ImageManager.shared.updatePodcastImagesIfRequired()
             WidgetHelper.shared.cleanupAppGroupImages()
+            FingerprintTimingManager.removeOrphanedFiles()
             SiriShortcutsManager.shared.setup()
 
             DownloadManager.shared.startAllQueued()
@@ -114,6 +119,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             if FeatureFlag.enableLocalizationHeaders.enabled {
                 LocalizationHelper.provider = InternationalizationProvider(userRegion: Settings.userRegion())
             }
+
+            #if DEBUG
+            QALaunchHooks.runIfRequested()
+            #endif
         }
 
         badgeHelper.setup()
@@ -125,6 +134,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         IAPHelper.shared.setup(hasSubscription: SubscriptionHelper.hasActiveSubscription())
 
         setupSignOutListener()
+
+        BookmarkEnrichmentObserver.shared.start()
 
         if FeatureFlag.earlyReloadSubscriptionStatus.enabled,
            SyncManager.isUserLoggedIn(),
@@ -158,6 +169,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         setupSignOutListener()
         appLifecycleAnalytics.didBecomeActive()
 
+        if FeatureFlag.whatsNewFeed.enabled {
+            WhatsNewManager.shared.refreshIfNeeded()
+        }
+
         // give the network a few seconds to come up before refreshing, also only refresh if the last refresh was more than 5 minutes ago
         let lastUpdateTime = ServerSettings.lastRefreshEndTime()
         if DateUtil.hasEnoughTimePassed(since: lastUpdateTime, time: AppDelegate.minTimeBetweenRefreshes) {
@@ -171,9 +186,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         PlaybackManager.shared.updateIdleTimer()
-
-        // reconcile the download folders with the episode database so files the database no longer references
-        // don't accumulate on disk forever (runs at most once a day, on a background queue)
+        PlaybackManager.shared.reconcileSleepTimerLiveActivity()
         EpisodeManager.reconcileDownloadedFilesIfNeeded()
     }
 
@@ -184,9 +197,23 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // This method will be invoked even if the application was launched or resumed because of the remote notification. The respective delegate methods will be invoked first. Note that this behavior is in contrast to application:didReceiveRemoteNotification:, which is not called in those cases, and which will not be invoked if this method is implemented.
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         RefreshManager.shared.refreshPodcasts(completion: { refreshFetchResult in
-            completionHandler(self.convertRefreshResult(result: refreshFetchResult))
+            self.updateBadgeAfterRefresh {
+                completionHandler(self.convertRefreshResult(result: refreshFetchResult))
+            }
         })
         badgeHelper.updateBadge()
+    }
+
+    private func updateBadgeAfterRefresh(then completion: @escaping () -> Void) {
+        guard FeatureFlag.updateBadgeAfterBackgroundRefresh.enabled else {
+            completion()
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.badgeHelper.updateBadge()
+            completion()
+        }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -200,11 +227,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didChangeStatusBarFrame oldStatusBarFrame: CGRect) {
-        NotificationCenter.postOnMainThread(notification: Constants.Notifications.statusBarHeightChanged)
+        NotificationCenter.default.post(name: Constants.Notifications.statusBarHeightChanged, object: nil)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        GoogleCastManager.sharedManager.teardown()
+        GoogleCastManager.shared.teardown()
         RefreshManager.shared.cancelAllRefreshes()
 
         badgeHelper.teardown()
@@ -215,26 +242,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     @objc func miniPlayer() -> MiniPlayerViewController? {
-        NavigationManager.sharedManager.miniPlayer
+        NavigationManager.shared.miniPlayer
     }
 
     func openEpisode(_ episodeUuid: String, from podcast: Podcast, timestamp: TimeInterval? = nil) {
         DispatchQueue.main.async {
             self.hideProgressDialog()
 
-            guard let episode = DataManager.sharedManager.findEpisode(uuid: episodeUuid) else {
+            guard let episode = DataManager.shared.findEpisode(uuid: episodeUuid) else {
                 // for some reason we can't find this episode, so open the podcast instead
                 FileLog.shared.addMessage("Unable to find episode with uuid \(episodeUuid), opening podcast `\(podcast.title ?? "")` instead")
-                NavigationManager.sharedManager.navigateTo(NavigationManager.podcastPageKey, data: [NavigationManager.podcastKey: podcast])
+                NavigationManager.shared.navigateTo(.podcastPage(.podcast(podcast)))
 
                 return
             }
-            var data: [String: Any] = [NavigationManager.episodeUuidKey: episode.uuid]
-            if let timestamp {
-                data[NavigationManager.episodeTimestamp] = timestamp
-            }
-
-            NavigationManager.sharedManager.navigateTo(NavigationManager.episodePageKey, data: data as NSDictionary)
+            NavigationManager.shared.navigateTo(.episodePage(uuid: episode.uuid, timestamp: timestamp))
         }
     }
 
@@ -283,12 +305,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     private func handleAppRefresh(task: BGTask) {
         scheduleNextBackgroundRefresh()
 
+        let startDate = Date()
         task.expirationHandler = {
-            FileLog.shared.addMessage("Background refresh timed out")
+            FileLog.shared.addMessage("Background refresh timed out after \(startDate.elapsedTimeDescription)")
         }
 
         RefreshManager.shared.refreshPodcasts(completion: { refreshFetchResult in
-            task.setTaskCompleted(success: refreshFetchResult != .failed)
+            FileLog.shared.addMessage("Background refresh finished in \(startDate.elapsedTimeDescription) with result \(refreshFetchResult)")
+            self.updateBadgeAfterRefresh {
+                task.setTaskCompleted(success: refreshFetchResult != .failed)
+            }
         })
         badgeHelper.updateBadge()
     }
@@ -338,7 +364,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     private func checkIfRestoreCleanupRequired() {
-        let dataManager = DataManager.sharedManager
+        let dataManager = DataManager.shared
 
         // find the oldest episode in our database listed as being downloaded
         let query = "episodeStatus = \(DownloadStatus.downloaded.rawValue) ORDER BY publishedDate ASC, addedDate ASC LIMIT 1"
@@ -421,7 +447,7 @@ struct SentryLogger: ErrorLogger {
         }
 
     #if os(iOS)
-    CrashLoggingAdapter.sharedManager?.crashLogging?.logError(error, tags: context ?? [:], level: .warning)
+    CrashLoggingAdapter.shared?.crashLogging?.logError(error, tags: context ?? [:], level: .warning)
     #endif
     }
 }

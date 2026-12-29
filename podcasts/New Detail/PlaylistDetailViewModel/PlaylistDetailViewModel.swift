@@ -57,9 +57,10 @@ class PlaylistDetailViewModel: ObservableObject {
     private(set) var playlist: EpisodeFilter
     @Published private(set) var isSearching = false
     private(set) var firstTimeLoading = true
+    private(set) var hasCachedHeader = false
     private(set) var archivedEpisodesCount: Int = 0
 
-    private var searchTerm: String = ""
+    private(set) var searchTerm: String = ""
     private var artworkLoadingTask: Task<Void, Never>?
     private let imageManager: ImageManager
     private let onChange: (StagedChangeset<DataSourceValue>, Bool, Bool) -> Void
@@ -74,8 +75,8 @@ class PlaylistDetailViewModel: ObservableObject {
 
     init(
         playlist: EpisodeFilter,
-        dataManager: DataManager = .sharedManager,
-        imageManager: ImageManager = .sharedManager,
+        dataManager: DataManager = .shared,
+        imageManager: ImageManager = .shared,
         episodesDataManager: EpisodesDataManager = .init(),
         onChange: @escaping (StagedChangeset<DataSourceValue>, Bool, Bool) -> Void,
         onButtonTapped: @escaping (ButtonTag) -> Void
@@ -86,7 +87,18 @@ class PlaylistDetailViewModel: ObservableObject {
         self.episodesDataManager = episodesDataManager
         self.onChange = onChange
         self.onButtonTapped = onButtonTapped
+        applyCachedHeader()
         self.dataSource = makeSections(episodes: [])
+    }
+
+    private func applyCachedHeader() {
+        guard FeatureFlag.playlistDataCacheBeforeQuery.enabled,
+              let metadata = playlistMetadataLoader.cachedMetadata(for: playlist.uuid),
+              metadata.episodeCount > 0 else { return }
+        hasCachedHeader = true
+        playlistName = playlist.playlistName
+        playlistEpisodesCount = metadata.episodeCount
+        images = metadata.images
     }
 
     func update(data: DataSourceValue, then block: (() -> Void)? = nil) {
@@ -137,7 +149,7 @@ class PlaylistDetailViewModel: ObservableObject {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            if let reloadedPlaylist = DataManager.sharedManager.findPlaylist(uuid: playlist.uuid) {
+            if let reloadedPlaylist = DataManager.shared.findPlaylist(uuid: playlist.uuid) {
                 playlist = reloadedPlaylist
 
                 DispatchQueue.main.async { [weak self] in
@@ -161,20 +173,21 @@ class PlaylistDetailViewModel: ObservableObject {
             playlist: playlist,
             shouldShowArchived: playlist.showArchivedEpisodes
         ) { [weak self] newData, archivedEpisodeCount in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                self.archivedEpisodesCount = archivedEpisodeCount
-                let isFirstReload = self.firstTimeLoading
-                self.firstTimeLoading = false
-                let changeSetTuple = self.buildChangeSet(source: self.episodes, newData: newData)
-                let contentHasChanged = changeSetTuple.0
-                if contentHasChanged {
-                    self.dataManager.updatePlaylistUpdateDate(for: self.playlist)
-                }
-                self.onChange(changeSetTuple.1, animated && !isFirstReload, contentHasChanged)
-            }
+            self?.handleFetchCompletion(newData: newData, archivedEpisodeCount: archivedEpisodeCount, animated: animated)
         }
         operationQueue.addOperation(refreshOperation)
+    }
+
+    private func handleFetchCompletion(newData: [ListEpisode], archivedEpisodeCount: Int, animated: Bool) {
+        archivedEpisodesCount = archivedEpisodeCount
+        let isFirstReload = firstTimeLoading
+        firstTimeLoading = false
+        let changeSetTuple = buildChangeSet(source: episodes, newData: newData)
+        let contentHasChanged = changeSetTuple.0
+        if contentHasChanged {
+            dataManager.updatePlaylistUpdateDate(for: playlist)
+        }
+        onChange(changeSetTuple.1, animated && !isFirstReload, contentHasChanged)
     }
 
     func totalDuration() -> String? {
@@ -197,6 +210,22 @@ class PlaylistDetailViewModel: ObservableObject {
         onChange(changeSetTuple.1, true, changeSetTuple.0)
 
         delete(episodes: [uuid])
+    }
+
+    /// Removes the episode's row right away, without waiting for the playlist query.
+    func removeFromList(episodeUuid uuid: String) {
+        guard !isSearching, let index = episodes.firstIndex(where: { $0.episode.uuid == uuid }) else {
+            reloadEpisodeList()
+            return
+        }
+        operationQueue.cancelAllOperations()
+        if isManualPlaylist, !shouldShowArchived {
+            archivedEpisodesCount += 1
+        }
+        var newData = episodes
+        newData.remove(at: index)
+        let changeSetTuple = buildChangeSet(source: episodes, newData: newData)
+        onChange(changeSetTuple.1, true, changeSetTuple.0)
     }
 
     func move(episode: ListEpisode, toIndex index: Int) {
@@ -250,7 +279,9 @@ class PlaylistDetailViewModel: ObservableObject {
 
         let episodeElements: [ListItem]
         if episodes.isEmpty {
-            if isSearching {
+            if hasCachedHeader, firstTimeLoading {
+                episodeElements = [PlaylistLoadingPlaceholder()]
+            } else if isSearching {
                 episodeElements = [NoSearchResultsPlaceholder()]
             } else if isManualPlaylist, !shouldShowArchived {
                 episodeElements = [
@@ -366,5 +397,15 @@ extension PlaylistDetailViewModel {
             // Avoid animation as long we use the current diffable framework
             self?.onChange(changeSetTuple.1, false, changeSetTuple.0)
         }
+    }
+}
+
+class PlaylistLoadingPlaceholder: ListItem {
+    override var differenceIdentifier: String {
+        "playlistLoading"
+    }
+
+    override func handleIsEqual(_ otherItem: ListItem) -> Bool {
+        otherItem is PlaylistLoadingPlaceholder
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import PocketCastsDataModel
 
+@MainActor
 protocol AnalyticsSourceProvider {
     /// Used to define the source view for the various analytics actions
     var analyticsSource: AnalyticsSource { get }
@@ -19,7 +20,6 @@ enum AnalyticsSource: String, AnalyticsDescribable {
     case discoverEpisodeList = "discover_episode_list"
     case discoverRankedList = "discover_ranked_list"
     case downloads
-    case downloadStatus = "download_status"
     case episodeDetail = "episode_detail"
     case episodeStatus = "episode_status"
     case episodeTranscript = "episode_transcript"
@@ -29,7 +29,7 @@ enum AnalyticsSource: String, AnalyticsDescribable {
     case folder
     case incomingShareList = "incoming_share_list"
     case listeningHistory = "listening_history"
-    case mediaType = "media_type"
+    case liveActivity = "live_activity"
     case miniplayer
     case noFiles = "no_files"
     case noFilters = "no_filters"
@@ -40,11 +40,11 @@ enum AnalyticsSource: String, AnalyticsDescribable {
     case playerPlaybackEffects = "player_playback_effects"
     case playerSkipForwardLongPress = "player_skip_forward_long_press"
     case podcastScreen = "podcast_screen"
+    case podcastScreenNetwork = "podcast_screen_network"
     case podcastScreenYouMightLike = "podcast_screen_you_might_like"
     case podcastSettings = "podcast_settings"
     case podcastsList = "podcasts_list"
     case profile
-    case releaseDate = "release_date"
     case siri
     case starred
     case sync
@@ -73,15 +73,15 @@ class AnalyticsCoordinator {
     /// Sometimes the playback source can't be inferred, just inform it here
     var currentSource: AnalyticsSource?
 
-    private var currentEpisodeIsVideo: Bool {
+    var currentEpisodeIsVideo: Bool {
         // For HLS we can't tell synchronously whether the stream carries video — it isn't reflected
         // in the episode's MIME type and is only detected once frames render — so assume video rather
-        // than mislabel it as audio. `isStreamingHLS` is already gated behind the HLS flag, so this
-        // only affects analytics while HLS playback is enabled.
-        if let episode = PlaybackManager.shared.currentEpisode(), EpisodeManager.isStreamingHLS(episode) {
+        // than mislabel it as audio. `willPlayViaHLS` is gated behind the HLS flag and only true when the
+        // current source is actually HLS, so this only affects analytics for real HLS playback.
+        if let episode = PlaybackManager.shared.currentEpisode, EpisodeManager.willPlayViaHLS(episode) {
             return true
         }
-        return PlaybackManager.shared.isCurrentEpisodeVideo()
+        return PlaybackManager.shared.isCurrentEpisodeVideo
     }
 
     var currentAnalyticsSource: AnalyticsSource {
@@ -91,7 +91,8 @@ class AnalyticsCoordinator {
         }
 
         #if !os(watchOS) && !APPCLIP
-        return topAnalyticsSourceProvider()?.analyticsSource ?? .unknown
+        guard Thread.isMainThread else { return .unknown }
+        return MainActor.assumeIsolated { topAnalyticsSourceProvider()?.analyticsSource } ?? .unknown
         #else
         return .unknown
         #endif
@@ -112,7 +113,8 @@ class AnalyticsCoordinator {
             Analytics.track(event, properties: mergedProperties)
         }
 
-    func getTopViewController(base: UIViewController? = SceneHelper.rootViewController()) -> UIViewController? {
+    @MainActor
+    func getTopViewController(base: UIViewController?) -> UIViewController? {
             guard UIApplication.shared.applicationState == .active else {
                 return nil
             }
@@ -127,8 +129,9 @@ class AnalyticsCoordinator {
             return base
         }
 
+    @MainActor
     func topAnalyticsSourceProvider() -> AnalyticsSourceProvider? {
-        guard let topViewController = getTopViewController() else { return nil }
+        guard let topViewController = getTopViewController(base: SceneHelper.rootViewController()) else { return nil }
 
         var candidate: UIViewController? = topViewController
         while let viewController = candidate {

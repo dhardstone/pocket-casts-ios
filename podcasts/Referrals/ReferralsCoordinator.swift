@@ -1,12 +1,12 @@
 import Foundation
 import PocketCastsServer
-import PocketCastsUtils
 import StoreKit
 
 extension NSNotification.Name {
     static let referralURLChanged = NSNotification.Name("referralURLChanged")
 }
 
+@MainActor
 class ReferralsCoordinator {
 
     var referralsOfferInfo: ReferralsOfferInfo? {
@@ -17,13 +17,11 @@ class ReferralsCoordinator {
     }
 
     var areReferralsAvailableToSend: Bool {
-        return FeatureFlag.referrals.enabled && FeatureFlag.referralsSend.enabled && SubscriptionHelper.hasActiveSubscription()
+        return SubscriptionHelper.hasActiveSubscription()
     }
 
     var isReferralAvailableToClaim: Bool {
-        return FeatureFlag.referrals.enabled && FeatureFlag.referralsClaim.enabled &&
-        !SubscriptionHelper.hasActiveSubscription() &&
-        Settings.referralURL != nil
+        return !SubscriptionHelper.hasActiveSubscription() && Settings.referralURL != nil
     }
 
     static var shared: ReferralsCoordinator = {
@@ -40,19 +38,7 @@ class ReferralsCoordinator {
         NotificationCenter.default.post(name: .referralURLChanged, object: nil)
     }
 
-    func startClaimFlow(from viewController: UIViewController) {
-        var referralURL: URL?
-        if let storedReferralURL = Settings.referralURL {
-            referralURL = URL(string: storedReferralURL)
-        }
-        startClaimFlow(from: viewController, referralURL: referralURL)
-    }
-
     func startClaimFlow(from viewController: UIViewController, referralURL: URL? = nil, onComplete: (() -> ())? = nil) {
-        guard FeatureFlag.referrals.enabled && FeatureFlag.referralsClaim.enabled else {
-            onComplete?()
-            return
-        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             var url: URL?
@@ -74,12 +60,7 @@ class ReferralsCoordinator {
                 onComplete?()
             })
             viewModel.onComplete = {
-                viewController.dismiss(animated: true) {
-                    if viewModel.accountCreated && !FeatureFlag.newOnboardingAccountCreation.enabled {
-                        let welcomeVC = WelcomeViewModel.make(in: nil, displayType: .newAccount)
-                        viewController.present(welcomeVC, animated: true)
-                    }
-                }
+                viewController.dismiss(animated: true)
                 onComplete?()
             }
             let referralClaimPassVC = ReferralClaimPassVC(viewModel: viewModel)
@@ -103,7 +84,7 @@ class ReferralsCoordinator {
 
         let discountInfo = makeDiscountInfo(from: offer)
 
-        guard purchaseHandler.buyProduct(identifier: productID, discount: discountInfo) else {
+        guard purchaseHandler.buyProduct(identifier: productID, discount: discountInfo, source: .referral) else {
             return false
         }
 

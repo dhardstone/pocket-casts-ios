@@ -63,6 +63,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
             let baseFont = timeRemaining.font.monospaced()
             let metric = UIFontMetrics(forTextStyle: .largeTitle)
             timeRemaining.font = metric.scaledFont(for: baseFont)
+            timeRemaining.adjustsFontForContentSizeCategory = true
             timeRemaining.style = .playerContrast01
         }
     }
@@ -187,6 +188,10 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         self.view.translatesAutoresizingMaskIntoConstraints = false
+        view.maximumContentSizeCategory = .extraExtraLarge
+        if LiquidGlass.isEnabled {
+            overrideUserInterfaceStyle = .dark
+        }
         updateColors()
         NotificationCenter.default.addObserver(self, selector: #selector(dismissIfNeeded), name: UIApplication.didBecomeActiveNotification, object: nil)
         setupButtonsForDynamicType()
@@ -205,6 +210,8 @@ class SleepTimerViewController: SimpleNotificationsViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+
+        handleView.isHidden = modalPresentationStyle == .popover
         addCustomObserver(Constants.Notifications.playbackProgress, selector: #selector(progressUpdated))
         addCustomObserver(Constants.Notifications.themeChanged, selector: #selector(updateColors))
 
@@ -222,9 +229,9 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     }
 
     @objc private func updateColors() {
-        view.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        sleepTimerActiveView.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
-        sleepTimerOffView.backgroundColor = PlayerColorHelper.playerBackgroundColor01()
+        view.backgroundColor = PlayerColorHelper.sheetBackgroundColor
+        sleepTimerActiveView.backgroundColor = PlayerColorHelper.sheetContentBackgroundColor
+        sleepTimerOffView.backgroundColor = PlayerColorHelper.sheetContentBackgroundColor
 
         plusFiveBtn.layer.borderColor = PlayerColorHelper.podcastInteractive03(for: .dark).cgColor
         plusFiveBtn.setTitleColor(PlayerColorHelper.podcastInteractive05(for: .dark), for: .normal)
@@ -235,13 +242,15 @@ class SleepTimerViewController: SimpleNotificationsViewController {
         cancelBtn.backgroundColor = PlayerColorHelper.podcastInteractive03(for: .dark)
         cancelBtn.setTitleColor(PlayerColorHelper.podcastInteractive04(for: .dark), for: .normal)
 
-        sleepTimerOffHeading.backgroundColor = PlayerColorHelper.playerBackgroundColor02()
+        sleepTimerOffHeading.backgroundColor = PlayerColorHelper.sheetHeaderColor
         activeSleepAnimation.tintColor = PlayerColorHelper.playerHighlightColor01(for: .dark)
 
         customTimeStepper.tintColor = ThemeColor.playerContrast01()
         customEpisodeStepper.tintColor = ThemeColor.playerContrast01()
 
         settingsBtn.tintColor = ThemeColor.playerContrast02()
+
+        [underFiveDivider, underFifteenDivider, underThirtyDivider, underHourDivider, underEndOfEpisodeDivider].forEach { $0?.applySystemSeparatorStyle() }
     }
 
     private func updateSleepRemainingTime() {
@@ -258,7 +267,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     }
 
     private func updateDisplay() {
-        if PlaybackManager.shared.sleepTimerActive() {
+        if PlaybackManager.shared.isSleepTimerActive {
             sleepTimerOffView.isHidden = true
             sleepTimerActiveView.isHidden = false
             activeSleepAnimation.sleepTimerOn = true
@@ -273,18 +282,19 @@ class SleepTimerViewController: SimpleNotificationsViewController {
             sleepTimerActiveView.isHidden = true
             activeSleepAnimation.sleepTimerOn = false
 
-            customTimeStepper.currentValue = Settings.customSleepTime()
+            customTimeStepper.currentValue = Settings.customSleepTime
             updateCustomSleepTime()
             sleepTimerOffView.sizeToFit()
         }
 
         let resultSize = view.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let newSize = CGSize(width: min(Constants.Values.maxWidthForPopups, view.frame.size.width), height: resultSize.height)
+        let availableWidth = presentingViewController?.view.bounds.width ?? view.frame.size.width
+        let newSize = CGSize(width: min(Constants.Values.maxWidthForPopups, availableWidth), height: resultSize.height)
         preferredContentSize = newSize
     }
 
     private func updateCustomSleepTime() {
-        let title = TimeFormatter.shared.minutesHoursFormatted(time: Settings.customSleepTime())
+        let title = TimeFormatter.shared.minutesHoursFormatted(time: Settings.customSleepTime)
         customTimeBtn.setTitle(title, for: .normal)
     }
 
@@ -297,7 +307,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     // When the user unlocks the phone and the timer count is active, we check
     // if it's still going on. If not, the view is dismissed.
     @objc private func dismissIfNeeded() {
-        if !PlaybackManager.shared.sleepTimerActive(), !sleepTimerActiveView.isHidden {
+        if !PlaybackManager.shared.isSleepTimerActive, !sleepTimerActiveView.isHidden {
             dismiss(animated: true)
         }
     }
@@ -307,7 +317,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     @IBAction func settingsTapped(_ sender: Any) {
         Analytics.track(.playerSleepTimerSettingsTapped)
 #if !APPCLIP
-        NavigationManager.sharedManager.navigateTo(NavigationManager.settingsGeneralKey, data: [NavigationManager.settingsGeneralRowKey: GeneralSettingsViewController.TableRow.autoRestartSleepTimer])
+        NavigationManager.shared.navigateTo(.settingsGeneral(row: .autoRestartSleepTimer))
 #endif
     }
 
@@ -339,7 +349,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     }
 
     @IBAction func customTapped(_ sender: Any) {
-        PlaybackManager.shared.setSleepTimerInterval(Settings.customSleepTime())
+        PlaybackManager.shared.setSleepTimerInterval(Settings.customSleepTime)
         dismiss(animated: true, completion: nil)
     }
 
@@ -353,13 +363,12 @@ class SleepTimerViewController: SimpleNotificationsViewController {
         let numberOfEpisodes = Settings.sleepTimerNumberOfEpisodes
         PlaybackManager.shared.numberOfEpisodesToSleepAfter = numberOfEpisodes
         updateDisplay()
-        Analytics.track(.playerSleepTimerExtended, properties: ["amount": "end_of_episode", "number_of_episodes": numberOfEpisodes])
+        Analytics.track(.playerSleepTimerExtended, source: AnalyticsSource.player, properties: ["amount": "end_of_episode", "number_of_episodes": numberOfEpisodes])
     }
 
     @IBAction func plusFiveTapped(_ sender: Any) {
-        PlaybackManager.shared.sleepTimeRemaining += 5.minutes
+        PlaybackManager.shared.extendSleepTimer(by: 5.minutes, source: .player)
         updateSleepRemainingTime()
-        Analytics.track(.playerSleepTimerExtended, properties: ["amount": Int(5.minutes)])
     }
 
     @IBAction func closeTapped(_ sender: Any) {
@@ -367,7 +376,7 @@ class SleepTimerViewController: SimpleNotificationsViewController {
     }
 
     @objc private func customTimeDidChange() {
-        Settings.setCustomSleepTime(customTimeStepper.currentValue)
+        Settings.customSleepTime = customTimeStepper.currentValue
         updateCustomSleepTime()
     }
 
@@ -380,51 +389,5 @@ class SleepTimerViewController: SimpleNotificationsViewController {
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         .portrait
-    }
-}
-
-/// A UIButton subclass that correctly sizes itself when displaying multi-line titles inside a UIStackView.
-/// Overrides `intrinsicContentSize` to compute the height from the current width and title text, and
-/// invalidates that intrinsic size in `layoutSubviews` so the stack view can update its layout when
-/// the button’s content expands or contracts.
-class MultiLineButton: ThemeableUIButton {
-
-    override var intrinsicContentSize: CGSize {
-        guard let titleLabel else {
-            return super.intrinsicContentSize
-        }
-
-        let imageWidth: CGFloat
-        if let img = imageView?.image {
-            imageWidth = img.size.width + imageEdgeInsets.left + imageEdgeInsets.right
-        } else {
-            imageWidth = 0
-        }
-
-        // Available width for text = button width - image - content insets - title insets
-        let availableWidth = frame.width
-            - contentEdgeInsets.left - contentEdgeInsets.right
-            - titleEdgeInsets.left - titleEdgeInsets.right
-            - imageWidth
-
-        guard availableWidth > 0 else {
-            return super.intrinsicContentSize
-        }
-
-        let textSize = titleLabel.sizeThatFits(
-            CGSize(width: availableWidth, height: .greatestFiniteMagnitude)
-        )
-
-        let totalHeight = textSize.height
-            + contentEdgeInsets.top + contentEdgeInsets.bottom
-            + titleEdgeInsets.top + titleEdgeInsets.bottom
-
-        return CGSize(width: frame.width, height: totalHeight)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // After layout sets the width, recalculate height
-        invalidateIntrinsicContentSize()
     }
 }

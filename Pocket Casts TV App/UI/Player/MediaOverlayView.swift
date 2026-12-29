@@ -6,17 +6,13 @@ struct MediaOverlayView: View {
     @Binding var isTransportBarVisible: Bool
 
     enum Layout {
-        static let podcastImageSize = CGFloat(640)
-    }
-
-    var scale: CGFloat {
-        return isTransportBarVisible ? 3.0 : 2.0
+        static let artworkSize = CGFloat(360)
     }
 
     var body: some View {
         GeometryReader() { proxy in
             ZStack {
-                if !model.isVideo, let uiImage = model.displayImage {
+                if !model.isVideo || model.isFirstLoad || model.isFailed, let uiImage = model.displayImage {
                     VStack(alignment: .center) {
                         if isTransportBarVisible {
                             Spacer().frame(height: 100)
@@ -27,10 +23,23 @@ struct MediaOverlayView: View {
                             Spacer()
                             Image(uiImage: uiImage)
                                 .resizable()
-                                .frame(width: proxy.size.height / scale, height: proxy.size.height / scale)
+                                .aspectRatio(contentMode: .fit)
                                 .clipShape(RoundedRectangle(cornerRadius: 24))
-                                .blurredCoverBackground(size: proxy.size.height / scale) {
+                                .frame(width: Layout.artworkSize, height: Layout.artworkSize)
+                                .accessibilityHidden(true)
+                                .blurredCoverBackground(size: Layout.artworkSize, radius: 100, scale: 1.5, offset: -0.5) {
                                     Image(uiImage: uiImage)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .accessibilityHidden(true)
+                                }
+                                .background {
+                                    NowPlayingWaveformView(
+                                        color: .pcTextPrimary.opacity(0.8),
+                                        isAnimating: model.isPlaying,
+                                        artworkSize: Layout.artworkSize
+                                    )
+                                    .frame(width: proxy.size.width * 0.75)
                                 }
                                 .animation(.smooth, value: isTransportBarVisible)
                             Spacer()
@@ -44,9 +53,13 @@ struct MediaOverlayView: View {
                 } else {
                     VStack {
                         Spacer()
-                        if model.isFailed {
-                            failureOverlay
-                                .transition(.opacity)
+                        HStack {
+                            Spacer()
+                            if model.isFailed {
+                                failureOverlay
+                                    .transition(.opacity)
+                            }
+                            Spacer()
                         }
                         Spacer()
                     }
@@ -59,7 +72,7 @@ struct MediaOverlayView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: model.isLoading)
             .animation(.easeInOut(duration: 0.2), value: model.isFailed)
-            .background(model.isVideo ? Color.clear : Color.pcBackgroundBase)
+            .background(model.isVideo && !model.isFirstLoad && !model.isFailed ? Color.clear : Color.pcBackgroundBase)
         }
         .ignoresSafeArea()
     }

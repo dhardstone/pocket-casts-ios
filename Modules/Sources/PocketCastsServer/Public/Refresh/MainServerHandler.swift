@@ -25,13 +25,6 @@ public class MainServerHandler {
     private static let parserVersion = "1.7"
     private static let deviceType = "1"
 
-    private lazy var securityDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMddHHmmss"
-
-        return formatter
-    }()
-
     private lazy var searchQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -199,23 +192,27 @@ public class MainServerHandler {
 
     public func refresh(podcasts: [Podcast], completion: @escaping (PodcastRefreshResponse?) -> Void) {
         FileLog.shared.addMessage("Refresh - Started)")
+        let startDate = Date()
         guard let request = createRefreshRequest(podcasts: podcasts) else {
             completion(PodcastRefreshResponse.failedResponse())
             return
         }
+        FileLog.shared.addMessage("Refresh - Sending request for \(podcasts.count) podcasts, built in \(startDate.elapsedTimeDescription)")
 
+        let requestDate = Date()
         tokenHelper.callSecureUrl(request: request) { response, data, error in
             let statusCode = response?.statusCode ?? 0
 
             guard statusCode == ServerConstants.HttpConstants.ok, let data else {
                 if let error {
-                    FileLog.shared.addMessage("Refresh failed: with error \(error.localizedDescription), status code \(statusCode)")
+                    FileLog.shared.addMessage("Refresh failed: with error \(error.localizedDescription), status code \(statusCode) after \(requestDate.elapsedTimeDescription)")
                 } else {
-                    FileLog.shared.addMessage("Refresh failed: response returned no data, status code \(statusCode)")
+                    FileLog.shared.addMessage("Refresh failed: response returned no data, status code \(statusCode) after \(requestDate.elapsedTimeDescription)")
                 }
                 completion(PodcastRefreshResponse.failedResponse())
                 return
             }
+            FileLog.shared.addMessage("Refresh - Server responded in \(requestDate.elapsedTimeDescription) with \(data.count) bytes")
             FileLog.shared.addMessage("Decoding Refresh Response)")
             let refreshResponse = ServerHelper.decodeRefreshResponse(from: data)
             completion(refreshResponse)
@@ -232,12 +229,14 @@ public class MainServerHandler {
         }
 
         let pushEnabled = ServerConfig.shared.syncDelegate?.isPushEnabled() ?? false
+        let newEpisodePushEnabled = !FeatureFlag.newEpisodeNotificationsPushOptOut.enabled
+            || (ServerConfig.shared.syncDelegate?.isNewEpisodeNotificationsEnabled() ?? false)
 
         var jsonRequest = jsonWithStandardParams(uniqueId: uniqueId)
         jsonRequest["push_sound"] = "11" // for legacy reasons, this is always the push sound we send, since it's no longer configurable
         jsonRequest["podcasts"] = podcasts.map(\.uuid).joined(separator: ",")
         jsonRequest["last_episodes"] = podcasts.map { $0.forceRefreshEpisodeFrom ?? $0.latestEpisodeUuid ?? "" }.joined(separator: ",")
-        jsonRequest["push_messages_on"] = podcasts.map { (pushEnabled && $0.isPushEnabled) ? "1" : "0" }.joined()
+        jsonRequest["push_messages_on"] = podcasts.map { (pushEnabled && newEpisodePushEnabled && $0.pushEnabled) ? "1" : "0" }.joined()
         if let pushToken = ServerSettings.pushToken() {
             jsonRequest["push_token"] = pushToken
         }
@@ -357,6 +356,7 @@ public class MainServerHandler {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.addUserAgent()
 
         FileLog.shared.console("Update Podcast API start request \(url.absoluteString)")
 
@@ -410,6 +410,7 @@ public class MainServerHandler {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.addUserAgent()
 
         let response = try await URLSession.shared.data(for: request)
         return response.1 as? HTTPURLResponse

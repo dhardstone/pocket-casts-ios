@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import PocketCastsDataModel
 
+@MainActor
 class EpisodeViewModel: ObservableObject {
     @Published var episode: BaseEpisode
     @Published var inUpNext = false
@@ -24,19 +25,19 @@ class EpisodeViewModel: ObservableObject {
         }
         alreadyHydrated = true
         if episode.hasOnlyUuid {
-            episode = DataManager.sharedManager.findBaseEpisode(uuid: episode.uuid) ?? episode
+            episode = DataManager.shared.findBaseEpisode(uuid: episode.uuid) ?? episode
         }
         inUpNext = playSourceViewModel.inUpNext(forEpisode: episode)
 
         if episode.downloading() {
-            downloadProgress = DownloadManager.shared.progressManager.progressForEpisode(self.episode.uuid)
+            downloadProgress = DownloadManager.shared.progressManager.progress(forEpisodeUuid: self.episode.uuid)
         }
 
         Publishers.Notification.downloadStatusChanged
             .compactMap { [unowned self] notification in
                 guard let episodeUuid = notification.object as? String, episodeUuid == self.episode.uuid else { return nil }
                 self.downloadProgress = nil
-                return DataManager.sharedManager.findBaseEpisode(uuid: episodeUuid)
+                return DataManager.shared.findBaseEpisode(uuid: episodeUuid)
             }
             .receive(on: RunLoop.main)
             .assign(to: &$episode)
@@ -46,11 +47,11 @@ class EpisodeViewModel: ObservableObject {
             .sink(receiveValue: { [unowned self] notification in
                 guard let episodeUuid = notification.object as? String, episodeUuid == self.episode.uuid else { return }
 
-                if !self.episode.downloading(), let fetchedEpisode = DataManager.sharedManager.findBaseEpisode(uuid: self.episode.uuid) {
+                if !self.episode.downloading(), let fetchedEpisode = DataManager.shared.findBaseEpisode(uuid: self.episode.uuid) {
                     self.episode = fetchedEpisode
                 }
 
-                self.downloadProgress = DownloadManager.shared.progressManager.progressForEpisode(self.episode.uuid)
+                self.downloadProgress = DownloadManager.shared.progressManager.progress(forEpisodeUuid: self.episode.uuid)
             })
             .store(in: &cancellables)
 

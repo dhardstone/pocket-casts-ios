@@ -2,6 +2,7 @@ import Foundation
 import PocketCastsDataModel
 import PocketCastsServer
 import PocketCastsUtils
+import SJUtils
 import WatchKit
 
 class WatchSyncManager {
@@ -18,6 +19,7 @@ class WatchSyncManager {
         NotificationCenter.default.addObserver(self, selector: #selector(checkSubscriptionStatus), name: WatchConstants.Notifications.loginStatusUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(subscriptionStatusUpdated), name: Notification.Name(rawValue: ServerNotifications.subscriptionStatusChanged.rawValue), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleContextUpdate), name: WatchConstants.Notifications.dataUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(playbackPaused), name: Constants.Notifications.playbackPaused, object: nil)
     }
 
     deinit {
@@ -32,7 +34,6 @@ class WatchSyncManager {
         if uniqueId?.count ?? 0 < 1 {
             let uuid = UUID().uuidString
             defaults.set(uuid, forKey: Constants.UserDefaults.appId)
-            defaults.synchronize()
         }
 
         ServerConfig.shared.syncDelegate = self
@@ -103,7 +104,7 @@ class WatchSyncManager {
                 comparisonResult: compareUpNextLists(),
                 isFirstSyncInProgress: SyncManager.isFirstSyncInProgress()
             ) {
-               let subscribedPodcasts = DataManager.sharedManager.allPodcasts(includeUnsubscribed: false)
+               let subscribedPodcasts = DataManager.shared.allPodcasts(includeUnsubscribed: false)
                BackgroundSyncManager.shared.performBackgroundRefreshSafely(subscribedPodcasts: subscribedPodcasts)
             } else {
                 loginAndRefreshIfRequired()
@@ -146,28 +147,25 @@ class WatchSyncManager {
     }
 
     func login() {
-        Task {
+        Task { @MainActor in
             do {
                 try await AuthenticationHelper.refreshLogin()
-                DispatchQueue.main.async {
-                    self.handleLogin()
-                }
+                handleLogin()
             }
             catch {
-                DispatchQueue.main.async {
-                    self.handleError(error)
-                }
+                handleError(error)
             }
         }
     }
 
+    @MainActor
     private func handleLogin() {
         FileLog.shared.addMessage("Login successful")
-        self.checkSubscriptionStatus()
-        NotificationCenter.default.post(name: WatchConstants.Notifications.loginStatusUpdated, object: nil)
-        NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
+        checkSubscriptionStatus()
+        notifyLoginStatusChanged()
     }
 
+    @MainActor
     private func handleError(_ error: Error) {
         let error = error as? APIError
 
@@ -177,13 +175,13 @@ class WatchSyncManager {
             FileLog.shared.addMessage("FAILED Login - no message")
         }
         SyncManager.signout()
-        NotificationCenter.default.post(name: WatchConstants.Notifications.loginStatusUpdated, object: nil)
-        NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
+        notifyLoginStatusChanged()
     }
 
-    @objc func handleUpdateFromPhone() {
-        _ = updateLoginDetailsIfRequired()
-        updatePodcastSettings()
+    /// Reloads the watch UI after a login, failed login or sign out. `SyncManager.signout` doesn't post these itself.
+    private func notifyLoginStatusChanged() {
+        NotificationCenter.default.post(name: WatchConstants.Notifications.loginStatusUpdated, object: nil)
+        NotificationCenter.default.post(name: .userLoginDidChange, object: nil)
     }
 
     @objc func updateLoginDetailsIfRequired() -> Bool {
@@ -192,25 +190,57 @@ class WatchSyncManager {
         }
 
         SessionManager.shared.requestLoginDetails(replyHandler: { response in
-            let username = response[WatchConstants.Messages.LoginDetailsResponse.username] as? String ?? ""
-            let password = response[WatchConstants.Messages.LoginDetailsResponse.password] as? String ?? ""
-            let refreshToken = response[WatchConstants.Messages.LoginDetailsResponse.refreshToken] as? String
-
-            ServerSettings.setSyncingEmail(email: username)
-            ServerSettings.saveSyncingPassword(password)
-            ServerSettings.setRefreshToken(refreshToken)
-
-            if SyncManager.isUserLoggedIn(), username.isEmpty {
-                FileLog.shared.addMessage("Logging out as phone has logged out ")
-                SyncManager.signout()
-                WKApplication.shared().visibleInterfaceController?.popToRootController()
-            } else if !SyncManager.isUserLoggedIn() {
-                self.login()
+            // Switching accounts stops playback, so handle the reply on the main queue
+            DispatchQueue.main.async {
+                self.applyLoginDetails(response)
             }
         }, errorHandler: { error in
             FileLog.shared.addMessage("Failed to get login details: \(error?.localizedDescription ?? "No error information")")
         })
         return true
+    }
+
+    private func applyLoginDetails(_ response: [String: Any]) {
+        let username = response[WatchConstants.Messages.LoginDetailsResponse.username] as? String ?? ""
+        let password = response[WatchConstants.Messages.LoginDetailsResponse.password] as? String ?? ""
+        let refreshToken = response[WatchConstants.Messages.LoginDetailsResponse.refreshToken] as? String
+
+        let action = LoginDetailsAction.makeAction(isLoggedIn: SyncManager.isUserLoggedIn(),
+                                                   watchUsername: ServerSettings.syncingEmail() ?? "",
+                                                   phoneUsername: username)
+        if action == .switchAccount {
+            // Before saving the new credentials, signout clears them along with the previous account's token
+            clearPreviousAccount()
+        }
+
+        ServerSettings.setSyncingEmail(email: username)
+        ServerSettings.saveSyncingPassword(password)
+        ServerSettings.setRefreshToken(refreshToken)
+
+        switch action {
+        case .signOut:
+            FileLog.shared.addMessage("Logging out as phone has logged out ")
+            SyncManager.signout()
+            WKApplication.shared().visibleInterfaceController?.popToRootController()
+            notifyLoginStatusChanged()
+        case .logIn, .switchAccount:
+            login()
+        case .recheckSubscription:
+            FileLog.shared.addMessage("Login details changed on phone, checking subscription status")
+            checkSubscriptionStatus()
+        }
+    }
+
+    /// Signs out and deletes the previous account's podcasts, episodes, Up Next, playlists and downloads before the watch
+    /// signs in to the phone's new account. Otherwise the new account's first sync would merge them into it: the login
+    /// Up Next sync keeps local episodes the server doesn't have, and the full sync marks local podcasts and playlists unsynced.
+    private func clearPreviousAccount() {
+        FileLog.shared.addMessage("Phone is signed in to a different account, clearing the watch and signing in again")
+        SyncManager.signout()
+        PlaybackManager.shared.endPlayback(saveCurrentEpisode: false)
+        // After endPlayback, which can save an empty Up Next replace that would otherwise wipe the new account's queue on its next sync
+        DataManager.shared.deleteAllData()
+        DownloadManager.shared.removeAllDownloadedFiles()
     }
 
     @objc func checkSubscriptionStatus() {
@@ -250,16 +280,16 @@ class WatchSyncManager {
         guard let podcastSettings = data[WatchConstants.Keys.podcastSettings] as? [[String: Any]] else { return }
 
         for podcastSetting in podcastSettings {
-            guard let podcastUuid = podcastSetting[WatchConstants.Keys.podcastUuid] as? String, let podcast = DataManager.sharedManager.findPodcast(uuid: podcastUuid) else { continue }
+            guard let podcastUuid = podcastSetting[WatchConstants.Keys.podcastUuid] as? String, let podcast = DataManager.shared.findPodcast(uuid: podcastUuid) else { continue }
 
             if let overrideGlobalArchive = podcastSetting[WatchConstants.Keys.podcastOverrideGlobalArchive] as? Bool {
-                podcast.isAutoArchiveOverridden = overrideGlobalArchive
+                podcast.overrideGlobalArchive = overrideGlobalArchive
             }
 
             if let autoArchivePlayedAfter = podcastSetting[WatchConstants.Keys.podcastAutoArchivePlayedAfter] as? TimeInterval {
-                podcast.autoArchivePlayedAfterTime = autoArchivePlayedAfter
+                podcast.autoArchivePlayedAfter = autoArchivePlayedAfter
             }
-            DataManager.sharedManager.save(podcast: podcast)
+            DataManager.shared.save(podcast: podcast)
         }
     }
 
@@ -292,6 +322,21 @@ class WatchSyncManager {
         syncThenNotifyPhone(significantChange: false, syncRequired: true)
     }
 
+    /// When the watch pauses, push the new playback position straight to the phone so it updates
+    /// without a manual refresh. This is a cheap WatchConnectivity message — no extra server work:
+    /// `recordPlaybackPosition` already uploaded the position via `ApiServerHandler.saveUpTo`, and the
+    /// phone re-marks the episode dirty when it applies this, so other devices still converge normally.
+    @objc private func playbackPaused() {
+        guard FeatureFlag.watchPlaybackProgressLocalSync.enabled,
+              SyncManager.isUserLoggedIn(),
+              let episode = PlaybackManager.shared.currentEpisode else { return }
+
+        FileLog.shared.addMessage("WatchSync: pushing playback progress \(episode.playedUpTo) to phone for \(episode.uuid)")
+        SessionManager.shared.sendPlaybackProgress(episodeUuid: episode.uuid,
+                                                   playedUpTo: episode.playedUpTo,
+                                                   modifiedAt: episode.playedUpToModified)
+    }
+
     @objc private func syncCompleted() {
         checkForUpNextAutoDownloads()
         sendPendingChangeMessage()
@@ -312,7 +357,7 @@ class WatchSyncManager {
             phoneEpisodes: WatchDataManager.upNextEpisodes(),
             phoneUpNextCount: WatchDataManager.upNextCount(),
             watchEpisodes: PlaybackManager.shared.allEpisodesInQueue(includeNowPlaying: false),
-            watchEpisodeCount: PlaybackManager.shared.queue.upNextCount(),
+            watchEpisodeCount: PlaybackManager.shared.queue.upNextCount,
             lastServerRefresh: ServerSettings.lastRefreshStartTime(),
             lastWatchDataTime: WatchDataManager.lastDataTime(),
             useConservativeComparison: FeatureFlag.watchUpNextSyncFix.enabled

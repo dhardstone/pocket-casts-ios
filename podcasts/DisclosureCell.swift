@@ -23,24 +23,23 @@ class DisclosureCell: ThemeableCell {
 
     override func awakeFromNib() {
         super.awakeFromNib()
-        // Ensure label can expand vertically
-        cellLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        cellLabel.setContentHuggingPriority(.defaultLow, for: .vertical)
-        setImage(imageName: nil)
-        updateSize()
+
+        MainActor.assumeIsolated {
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: DisclosureCell, _) in
+                view.updateSize()
+            }
+
+            // Ensure label can expand vertically
+            cellLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+            cellLabel.setContentHuggingPriority(.defaultLow, for: .vertical)
+            setImage(imageName: nil)
+            updateSize()
+        }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         setImage(imageName: nil)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateSize()
-        }
     }
 
     private func updateSize() {

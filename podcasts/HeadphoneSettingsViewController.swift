@@ -154,7 +154,7 @@ class HeadphoneSettingsViewController: PCTableViewController {
             .sink { unlocked() }
             .store(in: &cancellables)
 
-        feature.presentUpgradeController(from: self, source: .headphoneSettings)
+        present(feature.upgradeController(source: .headphoneSettings, traitCollection: traitCollection), animated: true)
     }
 
     // MARK: - Data Struct
@@ -194,10 +194,6 @@ class HeadphoneSettingsViewController: PCTableViewController {
                 }
             }
         }
-    }
-
-    private enum Constants {
-        static let rowHeight = 56.0
     }
 }
 

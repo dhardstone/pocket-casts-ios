@@ -2,6 +2,7 @@ import PocketCastsDataModel
 import PocketCastsServer
 import UIKit
 
+@MainActor
 protocol UserEpisodeDetailProtocol: AnyObject {
     func showEdit(userEpisode: UserEpisode)
     func showDeleteConfirmation(userEpisode: UserEpisode)
@@ -84,9 +85,6 @@ class UserEpisodeDetailViewController: UIViewController {
         }
     }
 
-    @IBOutlet var containerViewToErrorViewConstraint: NSLayoutConstraint!
-    @IBOutlet var containerViewToImageViewConstraint: NSLayoutConstraint!
-
     @IBOutlet var uploadStatusImage: UIImageView!
     @IBOutlet var uploadProgressIndicator: ProgressPieView!
     var episode: UserEpisode
@@ -106,7 +104,7 @@ class UserEpisodeDetailViewController: UIViewController {
     // MARK: - Init
 
     init(episodeUuid: String) {
-        episode = DataManager.sharedManager.findUserEpisode(uuid: episodeUuid)! // TODO: consider making this optional
+        episode = DataManager.shared.findUserEpisode(uuid: episodeUuid)! // TODO: consider making this optional
         super.init(nibName: "UserEpisodeDetailViewController", bundle: nil)
     }
 
@@ -180,7 +178,7 @@ class UserEpisodeDetailViewController: UIViewController {
         updateColors()
     }
 
-    @objc private func updateFromNotification() {
+    @objc nonisolated private func updateFromNotification() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 
@@ -196,7 +194,7 @@ class UserEpisodeDetailViewController: UIViewController {
     }
 
     private func reloadEpisode() {
-        guard let reloadedEpisode = DataManager.sharedManager.findUserEpisode(uuid: episode.uuid) else {
+        guard let reloadedEpisode = DataManager.shared.findUserEpisode(uuid: episode.uuid) else {
             return // episode no longer exists so nothing to reload
         }
 
@@ -258,11 +256,9 @@ class UserEpisodeDetailViewController: UIViewController {
         updateDownloadProgress()
     }
 
-    @objc private func updateUploadProgress() {
-        guard UploadManager.shared.progressManager.hasProgressForUserEpisode(episode.uuid) else { return }
-
+    @objc nonisolated private func updateUploadProgress() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, UploadManager.shared.progressManager.hasProgress(forUserEpisodeUuid: self.episode.uuid) else { return }
 
             if !self.episode.uploading() {
                 self.reloadEpisode()
@@ -271,7 +267,7 @@ class UserEpisodeDetailViewController: UIViewController {
             self.uploadProgressIndicator.isHidden = !self.episode.uploading()
             if self.episode.uploading() {
                 self.infoLabel.text = self.episode.displayableInfo(includeSize: true)
-                if let progress = UploadManager.shared.progressManager.progressForEpisode(self.episode.uuid) {
+                if let progress = UploadManager.shared.progressManager.progress(forEpisodeUuid: self.episode.uuid) {
                     self.uploadProgressIndicator.progress = progress.percentageProgress()
                 } else {
                     self.uploadProgressIndicator.progress = 0
@@ -281,7 +277,7 @@ class UserEpisodeDetailViewController: UIViewController {
     }
 
     @objc func updateDownloadProgress() {
-        guard let _ = DownloadManager.shared.progressManager.progressForEpisode(episode.uuid) else { return }
+        guard let _ = DownloadManager.shared.progressManager.progress(forEpisodeUuid: episode.uuid) else { return }
 
         if !episode.downloading() {
             reloadEpisode()

@@ -60,7 +60,7 @@ class NotificationsHelper: NSObject, UNUserNotificationCenterDelegate {
                 return
             }
             PodcastManager.shared.setNotificationsEnabled(podcast: podcast, enabled: enabled)
-            NotificationCenter.postOnMainThread(notification: Constants.Notifications.podcastUpdated, object: podcast.uuid)
+            NotificationCenter.default.post(name: Constants.Notifications.podcastUpdated, object: podcast.uuid)
             var message = enabled ? L10n.notificationsOn : L10n.notificationsOff
             if let title = podcast.title, enabled {
                 message = L10n.notificationsOnForPodcast(title)
@@ -69,7 +69,7 @@ class NotificationsHelper: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func registerForPushNotifications(completion: ((Bool) -> ())? = nil) {
+    func registerForPushNotifications(completion: (@MainActor (Bool) -> ())? = nil) {
         let downloadAction = UNNotificationAction(identifier: downloadEpisodeActionId, title: L10n.download, options: [])
         let playNowAction = UNNotificationAction(identifier: playNowActionid, title: L10n.notificationsPlayNow, options: [])
         let addQueueFirstAction = UNNotificationAction(identifier: addToQueueFirstActionId, title: L10n.playNext, options: [])
@@ -187,11 +187,11 @@ class NotificationsHelper: NSObject, UNUserNotificationCenterDelegate {
             findEpisode(episodeUuid: episodeUuid) { [weak self] episode in
                 guard let self else { return }
 
-                if let episode = episode as? Episode, let podcast = DataManager.sharedManager.findPodcast(uuid: episode.podcastUuid) {
+                if let episode = episode as? Episode, let podcast = DataManager.shared.findPodcast(uuid: episode.podcastUuid) {
                     self.appDelegate()?.openEpisode(episode.uuid, from: podcast)
-                } else if let podcastUuid = response.notification.request.content.userInfo["podcast_uuid"] as? String, let podcast = DataManager.sharedManager.findPodcast(uuid: podcastUuid) {
+                } else if let podcastUuid = response.notification.request.content.userInfo["podcast_uuid"] as? String, let podcast = DataManager.shared.findPodcast(uuid: podcastUuid) {
                     DispatchQueue.main.async {
-                        NavigationManager.sharedManager.navigateTo(NavigationManager.podcastPageKey, data: [NavigationManager.podcastKey: podcast])
+                        NavigationManager.shared.navigateTo(.podcastPage(.podcast(podcast), source: .notification))
                     }
                 }
 
@@ -206,11 +206,11 @@ class NotificationsHelper: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func findEpisode(episodeUuid: String, performing action: @escaping (BaseEpisode?) -> Void) {
-        if let existingEpisode = DataManager.sharedManager.findEpisode(uuid: episodeUuid) {
+        if let existingEpisode = DataManager.shared.findEpisode(uuid: episodeUuid) {
             action(existingEpisode)
         } else {
             RefreshManager.shared.refreshPodcasts(completion: { _ in
-                if let episode = DataManager.sharedManager.findEpisode(uuid: episodeUuid) {
+                if let episode = DataManager.shared.findEpisode(uuid: episodeUuid) {
                     DispatchQueue.main.async {
                         action(episode)
                     }
@@ -231,7 +231,9 @@ class NotificationsHelper: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         FileLog.shared.addMessage("[Notifications] push notification received with deep link to:\(destinationURLString)")
-        let _ = UIApplication.shared.delegate?.application?(UIApplication.shared, open: url)
+        MainActor.runOrDispatch {
+            let _ = UIApplication.shared.delegate?.application?(UIApplication.shared, open: url)
+        }
         completionHandler()
     }
 }
